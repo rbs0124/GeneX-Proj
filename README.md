@@ -12,6 +12,38 @@
 
 ---
 
+## 💾 사전 준비 (Prerequisites)
+
+모델 학습 및 실행에 앞서 프로젝트 코드를 다운로드하고, 필요한 데이터셋과 가중치 파일을 준비해야 합니다.
+
+### 1. 프로젝트 클론 (Git Clone)
+
+```bash
+git clone [https://github.com/Youkwol/GeneX-Proj.git](https://github.com/Youkwol/GeneX-Proj.git)
+cd GeneX-Proj
+```
+
+### 2. 데이터셋 및 모델 다운로드
+
+1.  아래 링크에서 `data.zip`과 `pretrained_models.zip` 두 개의 파일을 다운로드합니다.
+    * **데이터셋 및 사전학습 모델**: `https://drive.google.com/drive/folders/1Nx0-hS4Q1jjv3FhnpFjWS3y1K0rHAlUm?usp=sharing`
+
+2.  다운로드한 두 파일(`data.zip`, `pretrained_models.zip`)의 압축을 해제합니다.
+
+3.  압축 해제 후 생성된 `data` 폴더와 `pretrained_models` 폴더를 프로젝트 최상위 폴더(`GeneX-Proj/`) 안에 아래와 같은 구조로 위치시킵니다.
+
+    ```
+    GeneX-Proj/
+    ├── data/               <-- 압축 해제한 폴더
+    ├── pretrained_models/  <-- 압축 해제한 폴더
+    ├── e4e/
+    ├── stylegan2/
+    ├── train.py
+    └── ...
+    ```
+
+---
+
 ## 🛠️ 개발 환경 설정 (Environment Setup)
 
 이 프로젝트를 실행하기 위한 개발 환경 설정 방법입니다.
@@ -32,35 +64,30 @@
 
 ### 2. NVIDIA CUDA Toolkit 설치 (버전 12.1)
 
-GPU 가속을 위해 CUDA Toolkit을 설치해야 합니다. PyTorch 버전에 맞춰 `CUDA 12.1` 버전을 설치합니다.
+GPU 가속을 위해 **CUDA Toolkit 12.1** 버전을 설치합니다.
 
-1.  **CUDA Toolkit 12.1 다운로드**: [NVIDIA CUDA Toolkit 12.1 아카이브](https://developer.nvidia.com/cuda-12-1-0-download-archive) 페이지에서 `Windows` → `x86_64` → 본인의 Windows 버전에 맞는 `Version` → `exe (local)`을 선택하여 다운로드합니다.
-2.  **설치**: 다운로드한 파일을 실행하여 "Express (Recommended)" 옵션으로 설치합니다.
-3.  **환경 변수 확인**: 설치 완료 후 컴퓨터를 **재부팅**하고, `CUDA_PATH` 시스템 환경 변수가 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.1`로 올바르게 설정되었는지 확인합니다.
+1.  **CUDA Toolkit 12.1 다운로드**: [NVIDIA CUDA Toolkit 아카이브](https://developer.nvidia.com/cuda-12-1-0-download-archive) 페이지에서 `Windows` → `x86_64` → `exe (local)`을 선택하여 다운로드합니다.
+2.  **설치**: 다운로드한 파일을 실행하여 **빠른 설치(Express)** 옵션으로 진행합니다.
+3.  **재부팅**: 설치 완료 후 **컴퓨터를 재부팅**합니다.
 
 ### 3. Visual Studio Build Tools 2019 설치 (C++ 컴파일러)
 
 CUDA 코드 컴파일을 위해 **Visual Studio Build Tools 2019**를 설치합니다.
 
 1.  **다운로드 가이드**: 다음 YouTube 채널에서 설명하는 방법으로 Visual Studio Build Tools 2019를 다운로드합니다: [https://www.youtube.com/watch?v=lW_xccf8uFA](https://www.youtube.com/watch?v=lW_xccf8uFA)
-2.  **설치 후**: Visual Studio Installer를 실행합니다.
-    -   `Visual Studio Installer`가 실행되면 **Visual Studio Build Tools 2019** 옆의 **'수정'** 버튼을 클릭합니다.
-    -   **'워크로드'** 탭에서 **'C++를 사용한 데스크톱 개발'** 항목을 **반드시 체크**한 후, 오른쪽 하단의 **'수정'** 버튼을 눌러 설치를 진행합니다.
+2.  **설치**: `Visual Studio Installer`실행 후 **'C++를 사용한 데스크톱 개발'** 워크로드를 **반드시 체크**하여 설치/수정합니다.
 3.  **재부팅**: 설치가 완료되면 컴퓨터를 **재부팅**합니다.
 
 ### 4. PyTorch 및 프로젝트 라이브러리 설치
 
-모든 하드웨어 및 컴파일러 설정이 완료되었다면, 프로젝트에 필요한 파이썬 라이브러리들을 설치합니다.
-
-1.  **x64 개발자 터미널 실행**:
-    -   Windows 시작 메뉴에서 **`x64 Native Tools Command Prompt for VS 2019`**를 정확히 검색하여 실행합니다.
+1.  **x64 개발자 터미널 실행**: Windows 시작 메뉴에서 **`x64 Native Tools Command Prompt for VS 2019`**를 정확히 검색하여 실행합니다.
 
 2.  **가상 환경 활성화 및 폴더 이동**:
     ```bash
     # 가상 환경 활성화
     conda activate genex
 
-    # 프로젝트 폴더로 이동 (예시 경로)
+    # (이미 프로젝트 폴더 안에 있다면 이 명령어는 생략)
     cd /path/to/GeneX-Proj
     ```
 
@@ -86,10 +113,7 @@ CUDA 코드 컴파일을 위해 **Visual Studio Build Tools 2019**를 설치합�
 
 모든 환경 설정이 완료되었다면, 다음 순서로 프로젝트를 실행할 수 있습니다.
 
-1.  **터미널 및 가상환경 준비**:
-    * `x64 Native Tools Command Prompt for VS 2019` 터미널을 실행합니다.
-    * `conda activate genex` 명령어로 가상 환경을 활성화합니다.
-    * 프로젝트 폴더로 이동합니다.
+1.  **`x64 Native Tools Command Prompt for VS 2019`** 터미널을 실행하고, `conda activate genex`로 가상 환경을 활성화합니다.
 
 2.  **데이터 매핑 파일 생성 (최초 1회)**:
     ```bash
