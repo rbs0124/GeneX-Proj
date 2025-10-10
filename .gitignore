@@ -1,0 +1,34 @@
+# Python Caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# IDE/Editor folders (PyCharm, VSCode)
+.idea/
+.vscode/
+
+# Anaconda/Virtual Environment
+# 절대 가상환경 자체를 올리면 안 됩니다.
+/venv/
+/env/
+/anaconda3/
+/genex/
+
+# 데이터 및 모델 파일 (용량이 매우 큼)
+/data/
+/pretrained_models/
+*.zip
+*.pt
+*.pkl
+*.csv
+
+# 빌드 및 임시 파일
+/build/
+/dist/
+*.egg-info/
+*.o
+*.so
+
+# 로그 파일
+*.log
