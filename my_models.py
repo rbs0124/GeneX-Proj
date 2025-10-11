@@ -30,21 +30,18 @@ class InheritanceMLP(nn.Module):
             nn.Linear(4096, output_size)
         )
 
-    def forward(self, father_w, mother_w):
-        """
-        데이터의 순전파(forward pass)를 정의합니다.
-        """
-        # 입력 벡터들을 평탄화하고 이어 붙임
-        batch_size = father_w.shape[0]
-        combined_w = torch.cat(
-            [father_w.view(batch_size, -1), mother_w.view(batch_size, -1)],
-            dim=1
-        )
+    def forward(self, w_father, w_mother):
+        # 입력된 w+ 벡터들을 .reshape()을 사용해 일렬로 펼칩니다.
+        w_father_flat = w_father.reshape(w_father.size(0), -1)
+        w_mother_flat = w_mother.reshape(w_mother.size(0), -1)
 
-        # MLP 네트워크 통과
+        # 펼쳐진 두 벡터를 하나로 합칩니다.
+        combined_w = torch.cat((w_father_flat, w_mother_flat), dim=1)
+
+        # MLP 네트워크를 통과시킵니다.
         predicted_child_flat = self.net(combined_w)
 
-        # 결과를 다시 StyleGAN의 W+ 형태로 재구성
-        predicted_child_w = predicted_child_flat.view(batch_size, *self.latent_shape)
+        # 결과를 다시 .reshape()을 사용해 w+ 벡터의 원래 모양으로 복원합니다.
+        predicted_child_w = predicted_child_flat.reshape(predicted_child_flat.size(0), 18, 512)
 
         return predicted_child_w

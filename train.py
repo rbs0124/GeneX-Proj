@@ -8,8 +8,12 @@ from torchvision import transforms
 import lpips
 from tqdm import tqdm
 import os
+os.environ['TORCH_CUDA_ARCH_LIST'] = '8.6'
 import pickle
 import sys
+import argparse
+
+sys.path.append('stylegan2')
 
 # --- 직접 구현한 모듈 임포트 ---
 from my_dataloader import FamilyDataset
@@ -17,8 +21,6 @@ from my_models import InheritanceMLP
 
 # --- 클론한 외부 저장소 임포트 (e4e, stylegan2 폴더를 Sources Root로 지정했기 때문에 가능) ---
 from e4e.models.psp import pSp
-# StyleGAN2의 Generator는 직접 경로를 지정하여 불러오는 것이 더 안정적일 수 있습니다.
-# 이 부분은 stylegan2 폴더 구조에 따라 달라질 수 있습니다.
 from stylegan2 import legacy
 
 
@@ -50,9 +52,10 @@ def load_models(cfg):
     print("Loading pre-trained models...")
 
     # e4e 인코더 로드
-    ckpt = torch.load(cfg.E4E_CHECKPOINT_PATH, map_location='cpu')
+    ckpt = torch.load(cfg.E4E_CHECKPOINT_PATH, map_location='cpu', weight_only=True)
     opts = ckpt['opts']
     opts['checkpoint_path'] = cfg.E4E_CHECKPOINT_PATH
+    opts = argparse.Namespace(**opts)
     e4e_encoder = pSp(opts).to(cfg.DEVICE)
     e4e_encoder.eval()
     print("e4e encoder loaded.")
@@ -93,9 +96,10 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, dataloader):
             optimizer.zero_grad()
 
             with torch.no_grad():
-                w_father = e4e_encoder.forward(father_img, randomize_noise=False)
-                w_mother = e4e_encoder.forward(mother_img, randomize_noise=False)
-                w_child_real = e4e_encoder.forward(child_img, randomize_noise=False)
+                # forward 호출 시 return_latents=True를 추가하고, 두 번째 반환 값인 잠재 벡터 w+를 받습니다.
+                _, w_father = e4e_encoder.forward(father_img, randomize_noise=False, return_latents=True)
+                _, w_mother = e4e_encoder.forward(mother_img, randomize_noise=False, return_latents=True)
+                _, w_child_real = e4e_encoder.forward(child_img, randomize_noise=False, return_latents=True)
 
             w_child_predicted = inheritance_mlp(w_father, w_mother)
 
