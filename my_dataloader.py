@@ -1,55 +1,138 @@
-# dataloader.py
+# dataloader.py - Enhanced Version
 
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
 import pandas as pd
 import os
+import warnings
+
 
 class FamilyDataset(Dataset):
     """
     가족 관계 데이터셋을 위한 커스텀 PyTorch Dataset 클래스.
     '아버지, 어머니, 자녀' 이미지 삼중항(triplet)을 반환합니다.
+    
+    개선사항:
+    - 데이터 검증 및 필터링
+    - 에러 처리 강화
+    - 통계 정보 제공
     """
-    def __init__(self, mapping_file_path, transform=None):
+    
+    def __init__(self, mapping_file_path, transform=None, validate_data=True):
         """
         초기화 함수
+        
         Args:
-            mapping_file_path (string): 'father_path', 'mother_path', 'child_path' 컬럼을 포함하는 CSV 파일 경로.
-            transform (callable, optional): 이미지에 적용할 torchvision 변환(transform).
+            mapping_file_path (str): 'father_path', 'mother_path', 'child_path' 컬럼을 포함하는 CSV 파일 경로
+            transform (callable, optional): 이미지에 적용할 torchvision 변환
+            validate_data (bool): 초기화 시 데이터 유효성 검사 수행 여부
         """
         if not os.path.exists(mapping_file_path):
             raise FileNotFoundError(f"매핑 파일을 찾을 수 없습니다: {mapping_file_path}")
+        
         self.mapping_df = pd.read_csv(mapping_file_path)
         self.transform = transform
-
+        self.failed_indices = set()  # 로드 실패한 인덱스 기록
+        
+        # 필수 컬럼 확인
+        required_columns = ['father_path', 'mother_path', 'child_path']
+        missing_columns = [col for col in required_columns if col not in self.mapping_df.columns]
+        if missing_columns:
+            raise ValueError(f"CSV 파일에 필수 컬럼이 없습니다: {missing_columns}")
+        
+        # 데이터 검증 (선택적)
+        if validate_data:
+            self._validate_dataset()
+    
+    def _validate_dataset(self):
+        """데이터셋의 모든 이미지 경로가 유효한지 검증"""
+        print("데이터셋 검증 중...")
+        invalid_rows = []
+        
+        for idx, row in self.mapping_df.iterrows():
+            paths = [row['father_path'], row['mother_path'], row['child_path']]
+            for path in paths:
+                if not os.path.exists(path):
+                    invalid_rows.append(idx)
+                    break
+        
+        if invalid_rows:
+            warnings.warn(f"{len(invalid_rows)}개의 유효하지 않은 데이터 발견. 해당 행 제거 중...")
+            self.mapping_df = self.mapping_df.drop(invalid_rows).reset_index(drop=True)
+        
+        print(f"✓ 검증 완료: {len(self.mapping_df)}개의 유효한 샘플")
+    
     def __len__(self):
-        """데이터셋의 전체 샘플 수를 반환합니다."""
+        """데이터셋의 전체 샘플 수를 반환"""
         return len(self.mapping_df)
-
+    
     def __getitem__(self, idx):
         """
-        주어진 인덱스(idx)에 해당하는 데이터 샘플(이미지 삼중항)을 반환합니다.
+        주어진 인덱스(idx)에 해당하는 데이터 샘플(이미지 삼중항)을 반환
+        
+        Args:
+            idx (int): 샘플 인덱스
+            
+        Returns:
+            tuple: (father_image, mother_image, child_image) 또는 (None, None, None) if failed
         """
         if torch.is_tensor(idx):
             idx = idx.tolist()
-
+        
+        # 이전에 실패한 인덱스는 건너뛰기
+        if idx in self.failed_indices:
+            return None, None, None
+        
         sample_info = self.mapping_df.iloc[idx]
         father_path = sample_info['father_path']
         mother_path = sample_info['mother_path']
         child_path = sample_info['child_path']
-
+        
         try:
+            # 이미지 로드
             father_image = Image.open(father_path).convert("RGB")
             mother_image = Image.open(mother_path).convert("RGB")
             child_image = Image.open(child_path).convert("RGB")
-        except FileNotFoundError as e:
-            print(f"이미지 파일을 불러오는 데 실패했습니다: {e}")
+            
+            # 변환 적용
+            if self.transform:
+                father_image = self.transform(father_image)
+                mother_image = self.transform(mother_image)
+                child_image = self.transform(child_image)
+            
+            return father_image, mother_image, child_image
+            
+        except Exception as e:
+            # 에러 발생 시 기록하고 None 반환
+            self.failed_indices.add(idx)
+            if len(self.failed_indices) <= 10:  # 처음 10개만 출력
+                print(f"경고: 인덱스 {idx} 로드 실패 - {e}")
             return None, None, None
-
-        if self.transform:
-            father_image = self.transform(father_image)
-            mother_image = self.transform(mother_image)
-            child_image = self.transform(child_image)
-
-        return father_image, mother_image, child_image
+    
+    def get_statistics(self):
+        """데이터셋 통계 정보 반환"""
+        stats = {
+            'total_samples': len(self.mapping_df),
+            'failed_loads': len(self.failed_indices),
+            'valid_samples': len(self.mapping_df) - len(self.failed_indices)
+        }
+        
+        if 'family_id' in self.mapping_df.columns:
+            stats['unique_families'] = self.mapping_df['family_id'].nunique()
+        
+        return stats
+    
+    def print_statistics(self):
+        """데이터셋 통계 출력"""
+        stats = self.get_statistics()
+        print("\n" + "="*50)
+        print("데이터셋 통계")
+        print("="*50)
+        print(f"전체 샘플 수: {stats['total_samples']}")
+        print(f"유효 샘플 수: {stats['valid_samples']}")
+        if stats['failed_loads'] > 0:
+            print(f"로드 실패: {stats['failed_loads']}")
+        if 'unique_families' in stats:
+            print(f"고유 가족 수: {stats['unique_families']}")
+        print("="*50 + "\n")
