@@ -204,6 +204,9 @@ class InheritanceMLP(nn.Module):
                 nn.Linear(latent_dim, latent_dim) for _ in range(num_layers)
             ])
         
+        # 8. 학습 가능한 부모 가중치 (레이어별)
+        self.layer_parent_weights = nn.Parameter(torch.ones(num_layers) * 0.5)
+        
         # 가중치 초기화
         self.apply(self._init_weights)
     
@@ -282,7 +285,10 @@ class InheritanceMLP(nn.Module):
             layer_latent = self.layer_decoders[i](global_feat)  # [batch, latent_dim]
             
             # 부모의 해당 레이어 정보와 결합 (residual)
-            parent_layer = (w_father[:, i, :] + w_mother[:, i, :]) / 2
+            # 학습 가능한 가중치 사용 (DNA-Net 스타일)
+            w_f = torch.sigmoid(self.layer_parent_weights[i])  # 아버지 기여도 [0, 1]
+            w_m = 1 - w_f  # 어머니 기여도
+            parent_layer = w_f * w_father[:, i, :] + w_m * w_mother[:, i, :]
             layer_latent = layer_latent + parent_layer
             
             # Layer-wise 처리
@@ -300,7 +306,7 @@ class InheritanceMLP(nn.Module):
                 mu = self.mu_head[i](w_child_base[:, i, :])
                 logvar = self.logvar_head[i](w_child_base[:, i, :])
                 # logvar를 안정적인 범위로 클램핑
-                logvar = torch.clamp(logvar, min=-10, max=2)
+                logvar = torch.clamp(logvar, min=-10, max=0)  # 2 → 0으로 감소 (안정성 향상)
                 mu_list.append(mu)
                 logvar_list.append(logvar)
             
@@ -311,11 +317,8 @@ class InheritanceMLP(nn.Module):
                 w_child_sampled = self.reparameterize(mu, logvar)
                 return mu, logvar, w_child_sampled
             else:
-                # 학습 시에는 샘플링, 추론 시에는 평균 사용
-                if self.training:
-                    return self.reparameterize(mu, logvar)
-                else:
-                    return mu
+                # 학습 시에는 샘플링, 추론 시에도 샘플링 사용 (다양성 확보)
+                return self.reparameterize(mu, logvar)
         else:
             return w_child_base
 

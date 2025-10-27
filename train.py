@@ -61,10 +61,10 @@ class Config:
     PHASE2_LR_ENCODER = 2e-7
     
     # 손실 가중치
-    W_LATENT = 1.0      # W+ 공간 MSE 손실
-    W_LPIPS = 0.8       # LPIPS 지각 손실
-    W_KL = 0.01         # KL divergence (확률적 출력용)
-    W_IDENTITY = 0.5    # Identity 손실 (추후 추가 가능)
+    W_LATENT = 2.0      # W+ 공간 MSE 손실 (1.0 → 2.0 증가)
+    W_LPIPS = 1.5       # LPIPS 지각 손실 (0.8 → 1.5 증가)
+    W_KL = 0.1          # KL divergence (0.01 → 0.1 증가, 안개 현상 해결)
+    W_IDENTITY = 0.5    # Identity 손실 (아직 구현 안 됨)
     
     # 학습 안정화
     GRAD_CLIP = 1.0     # Gradient clipping
