@@ -164,6 +164,49 @@ def compute_kl_loss(mu, logvar):
     return kl_loss.mean()
 
 
+def compute_metrics(w_pred, w_real, stylegan_gen):
+    """
+    예측 정확도 및 품질 지표 계산
+    
+    Args:
+        w_pred: 예측된 W+ 벡터
+        w_real: 실제 W+ 벡터  
+        stylegan_gen: StyleGAN2 생성기
+    
+    Returns:
+        metrics_dict: 지표 딕셔너리
+    """
+    metrics = {}
+    
+    # 1. W+ 공간 코사인 유사도
+    w_pred_flat = w_pred.view(w_pred.size(0), -1)
+    w_real_flat = w_real.view(w_real.size(0), -1)
+    
+    cosine_sim = F.cosine_similarity(w_pred_flat, w_real_flat, dim=1).mean()
+    metrics['w_cosine_sim'] = cosine_sim.item()
+    
+    # 2. W+ 공간 MSE (손실이 아닌 지표)
+    w_mse = nn.functional.mse_loss(w_pred, w_real)
+    metrics['w_mse'] = w_mse.item()
+    
+    # 3. 생성된 이미지와 실제 이미지 비교 (선택적, 계산량 많음)
+    with torch.no_grad():
+        pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const', force_fp32=True)
+        real_img = stylegan_gen.synthesis(w_real, noise_mode='const', force_fp32=True)
+        
+        # 이미지 공간 코사인 유사도
+        pred_img_flat = pred_img.view(pred_img.size(0), -1)
+        real_img_flat = real_img.view(real_img.size(0), -1)
+        img_cosine_sim = F.cosine_similarity(pred_img_flat, real_img_flat, dim=1).mean()
+        metrics['img_cosine_sim'] = img_cosine_sim.item()
+        
+        # 이미지 공간 MSE
+        img_mse = nn.functional.mse_loss(pred_img, real_img)
+        metrics['img_mse'] = img_mse.item()
+    
+    return metrics
+
+
 def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, use_probabilistic=False):
     """
     통합 손실 함수 계산
@@ -405,15 +448,27 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, trai
                 epoch_losses[key] += loss_dict.get(key, 0)
             num_batches += 1
             
-            # 진행 상황 표시
-            loop.set_postfix({
-                'loss': f"{loss_dict['total']:.4f}",
-                'latent': f"{loss_dict['latent']:.4f}",
-                'lpips': f"{loss_dict['lpips']:.4f}"
-            })
+            # 진행 상황 표시 (손실 정보 추가)
+            if num_batches % 10 == 0:  # 10 배치마다 지표 표시
+                loop.set_postfix({
+                    'loss': f"{loss_dict['total']:.4f}",
+                    'latent': f"{loss_dict.get('latent', 0):.4f}",
+                    'lpips': f"{loss_dict.get('lpips', 0):.4f}",
+                    'kl': f"{loss_dict.get('kl', 0):.4f}"
+                })
         
         # Epoch 평균 손실
         avg_train_loss = {k: v / num_batches for k, v in epoch_losses.items()}
+        
+        # Epoch별 지표 출력
+        print(f"\n{'='*80}")
+        print(f"Epoch {epoch}/{cfg.PHASE1_EPOCHS} - 학습 완료")
+        print(f"{'='*80}")
+        print(f"📊 학습 손실:")
+        print(f"   - Total Loss: {avg_train_loss['total']:.6f}")
+        print(f"   - Latent MSE: {avg_train_loss['latent']:.6f}")
+        print(f"   - LPIPS Loss: {avg_train_loss.get('lpips', 0):.6f}")
+        print(f"   - KL Loss: {avg_train_loss.get('kl', 0):.6f}")
         
         # 검증
         if epoch % cfg.VAL_EVERY == 0:
