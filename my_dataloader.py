@@ -104,11 +104,17 @@ class FamilyDataset(Dataset):
             return father_image, mother_image, child_image
             
         except Exception as e:
-            # 에러 발생 시 기록하고 None 반환
-            self.failed_indices.add(idx)
-            if len(self.failed_indices) <= 10:  # 처음 10개만 출력
-                print(f"경고: 인덱스 {idx} 로드 실패 - {e}")
-            return None, None, None
+            # 데이터 로드 실패는 정확도에 직접적인 영향을 주므로 에러 발생
+            error_msg = (
+                f"이미지 로드 실패 (인덱스 {idx}):\n"
+                f"  - 아버지: {father_path}\n"
+                f"  - 어머니: {mother_path}\n"
+                f"  - 자녀: {child_path}\n"
+                f"  - 에러: {e}\n"
+                f"\n데이터 로드 실패는 학습 정확도에 영향을 주므로 허용되지 않습니다. "
+                f"파일 경로를 확인하고 매핑 파일을 재생성하세요."
+            )
+            raise FileNotFoundError(error_msg) from e
     
     def get_statistics(self):
         """데이터셋 통계 정보 반환"""
