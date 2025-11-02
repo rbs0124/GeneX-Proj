@@ -6,6 +6,7 @@ sys.path.append('stylegan2')
 
 import argparse
 import torch
+import torch.nn.functional as F
 from torchvision import transforms
 from torchvision.utils import save_image
 from PIL import Image
@@ -45,7 +46,7 @@ def load_inference_models(cfg, mlp_checkpoint_path=None):
     if mlp_checkpoint_path:
         cfg.MLP_CHECKPOINT_PATH = mlp_checkpoint_path
     
-    # e4e 인코더 로드
+    # e4e 인코더 로드 (decoder도 함께 로드됨)
     ckpt = torch.load(cfg.E4E_CHECKPOINT_PATH, map_location='cpu')
     opts = ckpt['opts']
     opts['checkpoint_path'] = cfg.E4E_CHECKPOINT_PATH
@@ -53,12 +54,12 @@ def load_inference_models(cfg, mlp_checkpoint_path=None):
     e4e_encoder = pSp(opts).to(cfg.DEVICE)
     e4e_encoder.eval()
     print("✓ e4e encoder loaded")
-
-    # StyleGAN2 생성기 로드
+    
+    # StyleGAN2-ada decoder 로드 (e4e encoder와 호환 가능)
     with open(cfg.STYLEGAN2_CHECKPOINT_PATH, 'rb') as f:
         stylegan_generator = legacy.load_network_pkl(f)['G_ema'].to(cfg.DEVICE)
         stylegan_generator.eval()
-    print("✓ StyleGAN2 generator loaded")
+    print("✓ StyleGAN2-ada generator loaded")
 
     # 학습된 상속 네트워크(MLP) 로드
     inheritance_mlp = InheritanceMLP(
@@ -187,8 +188,10 @@ def main():
             else:
                 w_child_final = w_child_pred
             
-            # 이미지 생성
-            child_img = stylegan_generator.synthesis(w_child_final, noise_mode='const', force_fp32=True)
+            # 이미지 생성 (stylegan2-ada synthesis는 텐서를 직접 받음)
+            child_img = stylegan_generator.synthesis(w_child_final, noise_mode='const')
+            # 256x256으로 리사이즈
+            child_img = F.interpolate(child_img, size=(cfg.IMG_SIZE, cfg.IMG_SIZE), mode='bilinear', align_corners=False)
             generated_children.append(child_img)
         
         # 결과 저장
@@ -211,12 +214,16 @@ def main():
         
         # 비교 이미지 저장 (선택)
         if args.save_comparison:
+            # 부모 이미지도 [0, 1] 범위로 변환 (전처리에서 [-1, 1]로 정규화되었으므로)
+            father_img_normalized = tensor_to_image(father_img)
+            mother_img_normalized = tensor_to_image(mother_img)
+            child_img_normalized = tensor_to_image(generated_children[0])
+            
             comparison = torch.cat([
-                father_img,
-                mother_img,
-                generated_children[0]  # 첫 번째 샘플
+                father_img_normalized,
+                mother_img_normalized,
+                child_img_normalized  # 첫 번째 샘플
             ], dim=0)
-            comparison = tensor_to_image(comparison)
             
             comparison_path = args.output_path.replace('.png', '_comparison.png')
             save_image(comparison, comparison_path, nrow=3, padding=2)

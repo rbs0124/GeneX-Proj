@@ -35,6 +35,7 @@ sys.path.append('stylegan2')
 # --- 직접 구현한 모듈 임포트 ---
 from my_dataloader import FamilyDataset
 from my_models import InheritanceMLP
+from logging_script import TrainingLogger
 
 # --- 클론한 외부 저장소 임포트 ---
 from models.psp import pSp  # e4e 경로가 추가되어서 직접 import 가능
@@ -72,11 +73,17 @@ class Config:
     PHASE2_LR_MLP = 1e-5
     PHASE2_LR_ENCODER = 2e-7
     
-    # 손실 가중치
-    W_LATENT = 2.0      # W+ 공간 MSE 손실 (1.0 → 2.0 증가)
-    W_LPIPS = 1.5       # LPIPS 지각 손실 (0.8 → 1.5 증가)
-    W_KL = 0.1          # KL divergence (0.01 → 0.1 증가, 안개 현상 해결)
-    W_IDENTITY = 0.5    # Identity 손실 (ArcFace 기반 얼굴 유사도)
+    # 손실 가중치 (재조정: 얼굴 형태 학습 우선)
+    W_LATENT = 3.0      # W+ 공간 MSE 손실 (얼굴 구조 학습에 중요 - 증가)
+    W_LPIPS = 1.0       # LPIPS 지각 손실 (감소)
+    W_KL = 0.05         # KL divergence (감소 - 너무 큰 값 방지)
+    W_IDENTITY = 0.1    # Identity 손실 (크게 감소 - 초기에는 형태 학습 우선)
+    
+    # 단계적 학습 설정
+    USE_PROGRESSIVE_TRAINING = True  # 단계적 학습 사용 여부
+    IDENTITY_START_EPOCH = 10        # Identity Loss 시작 epoch (10 epoch 이후)
+    IDENTITY_MAX_EPOCH = 25          # Identity Loss 최대값 도달 epoch (25 epoch에서 최대값)
+    # Epoch 1-10 (형태 학습) + Epoch 11-25 (점진적 유사도 학습) + Epoch 26-50 (최대값 유지)
     
     # 학습 안정화
     GRAD_CLIP = 1.0     # Gradient clipping
@@ -92,7 +99,7 @@ class Config:
     EARLY_STOP_PATIENCE = 15  # 본격 학습: 15 epoch 개선 없으면 종료
     
     # 체크포인트 재개 (Resume)
-    RESUME_FROM = None  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
+    RESUME_FROM = 'auto'  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
     # 예시: RESUME_FROM = './checkpoints/best_mlp_phase1.pt'
     # 예시: RESUME_FROM = './checkpoints/mlp_phase1_epoch_10.pt'
     # 예시: RESUME_FROM = 'auto'  # 자동으로 최신 체크포인트 찾기 (best 우선, 없으면 최신 epoch)
@@ -130,6 +137,9 @@ def tensor_to_image(tensor):
     return (tensor.clamp(-1, 1) + 1) / 2
 
 
+# write_live_metrics는 logging_script.py로 이동됨
+
+
 # === 헬퍼 함수: 모델 로드 ===
 def load_models(cfg):
     """사전학습된 모델들을 로드"""
@@ -144,11 +154,11 @@ def load_models(cfg):
     e4e_encoder.eval()
     print("✓ e4e encoder loaded.")
 
-    # StyleGAN2 생성기 로드
+    # StyleGAN2-ada decoder 로드 (e4e encoder와 호환 가능)
     with open(cfg.STYLEGAN2_CHECKPOINT_PATH, 'rb') as f:
         stylegan_generator = legacy.load_network_pkl(f)['G_ema'].to(cfg.DEVICE)
         stylegan_generator.eval()
-    print("✓ StyleGAN2 generator loaded.")
+    print("✓ StyleGAN2-ada generator loaded.")
 
     # 상속 네트워크(MLP) 인스턴스 생성 (개선된 버전)
     inheritance_mlp = InheritanceMLP(
@@ -245,8 +255,11 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     
     # 3. 생성된 이미지와 실제 이미지 비교 (선택적, 계산량 많음)
     with torch.no_grad():
-        pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const', force_fp32=True)
-        real_img = stylegan_gen.synthesis(w_real, noise_mode='const', force_fp32=True)
+        # stylegan2-ada synthesis는 텐서를 직접 받음
+        pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const')
+        pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+        real_img = stylegan_gen.synthesis(w_real, noise_mode='const')
+        real_img = F.interpolate(real_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
         
         # 이미지 공간 코사인 유사도
         pred_img_flat = pred_img.view(pred_img.size(0), -1)
@@ -261,7 +274,7 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     return metrics
 
 
-def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_probabilistic=False, father_img=None):
+def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_probabilistic=False, father_img=None, current_epoch=0):
     """
     통합 손실 함수 계산
     
@@ -274,6 +287,7 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
         id_loss_fn: Identity 손실 함수 (None 가능)
         use_probabilistic: 확률적 출력 사용 여부
         father_img: 아버지 이미지 (Identity loss 계산용, None 가능)
+        current_epoch: 현재 epoch (단계적 학습용)
     
     Returns:
         total_loss, loss_dict
@@ -303,31 +317,57 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
     
     # 3. LPIPS Loss (이미지 공간)
     with torch.no_grad():
-        img_real = stylegan_gen.synthesis(w_real, noise_mode='const', force_fp32=True)
-    img_pred = stylegan_gen.synthesis(w_for_image, noise_mode='const', force_fp32=True)
+        # stylegan2-ada synthesis는 텐서를 직접 받음
+        img_real = stylegan_gen.synthesis(w_real, noise_mode='const')
+        img_real = F.interpolate(img_real, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+    img_pred = stylegan_gen.synthesis(w_for_image, noise_mode='const')
+    img_pred = F.interpolate(img_pred, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
     
     lpips_loss = lpips_fn(img_pred, img_real).mean()
     loss_dict['lpips'] = lpips_loss.item()
     
-    # 4. Identity Loss (얼굴 유사도) - 필수
-    # Identity Loss는 정확도에 직접적인 영향을 주므로 계산 실패 시 에러 발생
-    if id_loss_fn is None:
-        raise RuntimeError("Identity Loss 함수가 None입니다. 필수 구성요소입니다.")
-    if father_img is None:
-        raise ValueError("아버지 이미지가 None입니다. Identity Loss 계산에 필요합니다.")
-    if cfg.W_IDENTITY <= 0:
-        raise ValueError(f"W_IDENTITY가 {cfg.W_IDENTITY}입니다. Identity Loss가 활성화되어야 합니다.")
+    # 4. Identity Loss (얼굴 유사도) - 단계적 학습
+    identity_loss = 0.0
+    identity_weight = 0.0
     
-    # Identity Loss: (pred_img, real_img, father_img)
-    # 생성된 자녀와 실제 자녀가 얼마나 같은 사람인지 측정
-    identity_loss_val, _, _ = id_loss_fn(img_pred, img_real, father_img)
-    identity_loss = identity_loss_val.mean()
-    loss_dict['identity'] = identity_loss.item()
+    # Identity Loss는 계산은 하지만 가중치를 단계적으로 조정
+    if id_loss_fn is not None and father_img is not None:
+        # Identity Loss: (pred_img, real_img, father_img)
+        # 생성된 자녀와 실제 자녀가 얼마나 같은 사람인지 측정
+        identity_loss_val, _, _ = id_loss_fn(img_pred, img_real, father_img)
+        identity_loss = identity_loss_val.mean()
+        loss_dict['identity'] = identity_loss.item()
+        
+        # 단계적 학습: 현재 epoch에 따라 가중치 조정
+        if cfg.USE_PROGRESSIVE_TRAINING:
+            if current_epoch < cfg.IDENTITY_START_EPOCH:
+                # 초기 단계: Identity Loss 가중치 0 (얼굴 형태 학습 우선)
+                identity_weight = 0.0
+            else:
+                # 후기 단계: Identity Loss 점진적으로 증가
+                # IDENTITY_MAX_EPOCH까지 점진적으로 증가 후, 그 이후는 최대값 유지
+                if current_epoch >= cfg.IDENTITY_MAX_EPOCH:
+                    # 최대값 유지
+                    identity_weight = cfg.W_IDENTITY
+                else:
+                    # 점진적 증가: 시작 epoch부터 최대 epoch까지
+                    ramp_epochs = cfg.IDENTITY_MAX_EPOCH - cfg.IDENTITY_START_EPOCH  # 20 epoch
+                    elapsed_epochs = current_epoch - cfg.IDENTITY_START_EPOCH
+                    progress = min(1.0, elapsed_epochs / ramp_epochs)
+                    identity_weight = cfg.W_IDENTITY * progress
+        else:
+            identity_weight = cfg.W_IDENTITY
+    else:
+        loss_dict['identity'] = 0.0
+    
+    # 손실 정규화: 각 손실의 스케일 고려
+    # Latent Loss는 보통 0.1~1.0, LPIPS는 0.1~0.8, Identity는 0.2~2.0, KL은 1.0~10.0
+    # 따라서 각 손실을 대략 비슷한 스케일로 맞추기 위해 추가 정규화는 선택적
     
     # 총 손실 계산
     total_loss = (cfg.W_LATENT * latent_loss + 
                   cfg.W_LPIPS * lpips_loss +
-                  cfg.W_IDENTITY * identity_loss)
+                  identity_weight * identity_loss)
     
     if use_probabilistic and isinstance(w_pred, tuple):
         total_loss += cfg.W_KL * kl_loss
@@ -341,7 +381,7 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
 # 검증 함수
 # ============================================
 
-def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader):
+def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader, current_epoch=0):
     """검증 데이터셋에 대한 평가"""
     inheritance_mlp.eval()
     total_losses = {'latent': 0, 'lpips': 0, 'kl': 0, 'identity': 0, 'total': 0}
@@ -374,8 +414,8 @@ def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_
             else:
                 w_pred = inheritance_mlp(w_father, w_mother)
             
-            # 손실 계산 (Identity Loss를 위해 father_img 전달)
-            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img)
+            # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 current_epoch 전달)
+            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img, current_epoch)
             
             for key in total_losses.keys():
                 total_losses[key] += loss_dict.get(key, 0)
@@ -433,8 +473,10 @@ def generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader
             # 자녀 예측
             w_child_pred = inheritance_mlp(w_father, w_mother)
             
-            # 이미지 생성
-            pred_img = stylegan_gen.synthesis(w_child_pred, noise_mode='const', force_fp32=True)
+            # 이미지 생성 (stylegan2-ada synthesis는 텐서를 직접 받음)
+            pred_img = stylegan_gen.synthesis(w_child_pred, noise_mode='const')
+            # 256x256으로 리사이즈
+            pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)
             
             # [아버지, 어머니, 실제 자녀, 예측 자녀] 순서로 배치
             row = torch.cat([
@@ -487,7 +529,11 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
     # 학습 기록 초기화
     best_val_loss = float('inf')
     patience_counter = 0
-    train_history = []
+    
+    # 학습 로깅 초기화
+    logger = TrainingLogger(cfg.LOG_DIR)
+    train_history = logger.load_history()  # 기존 기록 로드
+    
     start_epoch = 1  # 시작 epoch (기본값: 1)
     
     # ============================================
@@ -554,7 +600,10 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                 print(f"  ✓ 조기 종료 카운터: {patience_counter}/{cfg.EARLY_STOP_PATIENCE}")
             
             if 'train_history' in checkpoint:
-                train_history = checkpoint['train_history']
+                # 기존 기록을 logger에 로드
+                logger.history = checkpoint['train_history']
+                train_history = logger.history
+                logger.save_history()  # 파일에도 저장
                 print(f"  ✓ 학습 기록 로드 완료 ({len(train_history)}개 epoch)")
             
             print(f"✅ 체크포인트 재개 완료! Epoch {start_epoch}부터 학습 시작")
@@ -607,8 +656,8 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             else:
                 w_pred = inheritance_mlp(w_father, w_mother)
             
-            # 손실 계산 (Identity Loss를 위해 father_img 전달)
-            loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img)
+            # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 epoch 전달)
+            loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img, epoch)
             
             # 역전파
             loss.backward()
@@ -625,13 +674,31 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             
             # 진행 상황 표시 (손실 정보 추가)
             if num_batches % 10 == 0:  # 10 배치마다 지표 표시
+                # 단계적 학습 정보 계산
+                identity_weight_info = ""
+                if cfg.USE_PROGRESSIVE_TRAINING:
+                    if epoch < cfg.IDENTITY_START_EPOCH:
+                        identity_weight_info = " [IdW:0.0 형태]"
+                    else:
+                        if epoch >= cfg.IDENTITY_MAX_EPOCH:
+                            identity_weight = cfg.W_IDENTITY
+                            identity_weight_info = f" [IdW:{identity_weight:.2f} 최대]"
+                        else:
+                            ramp_epochs = cfg.IDENTITY_MAX_EPOCH - cfg.IDENTITY_START_EPOCH
+                            elapsed_epochs = epoch - cfg.IDENTITY_START_EPOCH
+                            progress = min(1.0, elapsed_epochs / ramp_epochs)
+                            identity_weight = cfg.W_IDENTITY * progress
+                            identity_weight_info = f" [IdW:{identity_weight:.2f} 유사도]"
+                
                 loop.set_postfix({
                     'loss': f"{loss_dict['total']:.4f}",
                     'latent': f"{loss_dict.get('latent', 0):.4f}",
                     'lpips': f"{loss_dict.get('lpips', 0):.4f}",
                     'kl': f"{loss_dict.get('kl', 0):.4f}",
-                    'identity': f"{loss_dict.get('identity', 0):.4f}"
+                    'identity': f"{loss_dict.get('identity', 0):.4f}{identity_weight_info}"
                 })
+                # 최신 상태 한 줄 로깅
+                logger.write_live_metrics(epoch, num_batches, len(train_loader), loss_dict)
         
         # Epoch 평균 손실
         avg_train_loss = {k: v / num_batches for k, v in epoch_losses.items()}
@@ -650,17 +717,37 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
         # 검증
         if epoch % cfg.VAL_EVERY == 0:
             print(f"\n[Epoch {epoch}] 검증 중...")
-            avg_val_loss = validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader)
+            avg_val_loss = validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader, epoch)
             
             print(f"Train Loss: {avg_train_loss['total']:.4f} | Val Loss: {avg_val_loss['total']:.4f}")
             print(f"  - Latent: {avg_val_loss['latent']:.4f} | LPIPS: {avg_val_loss['lpips']:.4f}")
             if cfg.MLP_USE_PROBABILISTIC:
                 print(f"  - KL: {avg_val_loss['kl']:.4f}")
-            if cfg.W_IDENTITY > 0:
-                print(f"  - Identity: {avg_val_loss['identity']:.4f}")
+            
+            # 단계적 학습 정보 출력 및 Identity 가중치 계산
+            current_identity_weight = 0.0
+            if cfg.USE_PROGRESSIVE_TRAINING:
+                if epoch < cfg.IDENTITY_START_EPOCH:
+                    progress = min(1.0, (epoch / cfg.IDENTITY_START_EPOCH))
+                    current_identity_weight = 0.0
+                    print(f"  - Identity: {avg_val_loss['identity']:.4f} (가중치: 0.0, 형태 학습 중 [{progress*100:.0f}%])")
+                else:
+                    if epoch >= cfg.IDENTITY_MAX_EPOCH:
+                        current_identity_weight = cfg.W_IDENTITY
+                        print(f"  - Identity: {avg_val_loss['identity']:.4f} (가중치: {current_identity_weight:.3f}, 최대값 도달)")
+                    else:
+                        ramp_epochs = cfg.IDENTITY_MAX_EPOCH - cfg.IDENTITY_START_EPOCH
+                        elapsed_epochs = epoch - cfg.IDENTITY_START_EPOCH
+                        progress = min(1.0, elapsed_epochs / ramp_epochs)
+                        current_identity_weight = cfg.W_IDENTITY * progress
+                        print(f"  - Identity: {avg_val_loss['identity']:.4f} (가중치: {current_identity_weight:.3f}, 유사도 학습 중 [{progress*100:.0f}%])")
+            elif cfg.W_IDENTITY > 0:
+                current_identity_weight = cfg.W_IDENTITY
+                print(f"  - Identity: {avg_val_loss['identity']:.4f} (가중치: {current_identity_weight:.3f})")
             
             # 학습률 스케줄러
             scheduler.step(avg_val_loss['total'])
+            current_lr = optimizer.param_groups[0]['lr']
             
             # 베스트 모델 저장
             if avg_val_loss['total'] < best_val_loss:
@@ -678,12 +765,15 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             else:
                 patience_counter += 1
             
-            # 기록 저장
-            train_history.append({
-                'epoch': epoch,
-                'train_loss': avg_train_loss,
-                'val_loss': avg_val_loss
-            })
+            # 기록 저장 (JSON 파일에 저장)
+            logger.add_epoch_record(
+                epoch=epoch,
+                train_loss=avg_train_loss,
+                val_loss=avg_val_loss,
+                identity_weight=current_identity_weight,
+                learning_rate=current_lr
+            )
+            train_history = logger.history  # 동기화
         
         # 주기적 체크포인트 저장 (재개를 위해 optimizer, epoch 등도 함께 저장)
         if epoch % cfg.SAVE_EVERY == 0:
@@ -695,7 +785,7 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                 'scheduler_state_dict': scheduler.state_dict(),
                 'best_val_loss': best_val_loss,
                 'patience_counter': patience_counter,
-                'train_history': train_history,
+                'train_history': logger.history,
                 'config': cfg.__dict__
             }, save_path)
             print(f"✓ 체크포인트 저장: {save_path} (재개 가능)")
@@ -709,10 +799,8 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             print(f"\n조기 종료: {cfg.EARLY_STOP_PATIENCE} epoch 동안 개선 없음")
             break
     
-    # 학습 기록 저장
-    history_path = os.path.join(cfg.LOG_DIR, 'phase1_history.json')
-    with open(history_path, 'w') as f:
-        json.dump(train_history, f, indent=2)
+    # 학습 기록 저장 (logger에서 자동 저장되지만, 최종 확인을 위해 다시 저장)
+    logger.save_history()
     
     print("\n" + "="*60)
     print("Phase 1 Training Completed!")
@@ -921,7 +1009,8 @@ def main():
                     _, w_father = e4e_encoder(father_img, randomize_noise=False, return_latents=True)
                     _, w_mother = e4e_encoder(mother_img, randomize_noise=False, return_latents=True)
                     w_child_pred = inheritance_mlp(w_father, w_mother)
-                    pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const', force_fp32=True)
+                    # stylegan2-ada synthesis는 텐서를 직접 받음
+                    pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const')
                     
                 print(f"  ✓ 추론 테스트 성공: 이미지 생성 완료 ({pred_img.shape})")
             else:
