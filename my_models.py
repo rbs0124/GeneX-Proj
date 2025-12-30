@@ -135,7 +135,6 @@ class InheritanceMLP(nn.Module):
                  hidden_dim=512,
                  use_film=True,
                  use_attention=True,
-                 use_probabilistic=True,
                  dropout=0.1):
         """
         Args:
@@ -144,7 +143,6 @@ class InheritanceMLP(nn.Module):
             hidden_dim: 은닉층 차원
             use_film: FiLM 게이팅 사용 여부
             use_attention: 어텐션 융합 사용 여부
-            use_probabilistic: 확률적 출력 사용 여부
             dropout: 드롭아웃 비율
         """
         super().__init__()
@@ -153,7 +151,6 @@ class InheritanceMLP(nn.Module):
         self.latent_dim = latent_dim
         self.use_film = use_film
         self.use_attention = use_attention
-        self.use_probabilistic = use_probabilistic
         
         # 1. 부모 특징 인코더 (각 부모를 독립적으로 인코딩)
         self.father_encoder = self._build_encoder(hidden_dim, dropout)
@@ -195,16 +192,7 @@ class InheritanceMLP(nn.Module):
             for _ in range(num_layers)
         ])
         
-        # 7. 확률적 출력 (평균과 분산 예측)
-        if use_probabilistic:
-            self.mu_head = nn.ModuleList([
-                nn.Linear(latent_dim, latent_dim) for _ in range(num_layers)
-            ])
-            self.logvar_head = nn.ModuleList([
-                nn.Linear(latent_dim, latent_dim) for _ in range(num_layers)
-            ])
-        
-        # 8. 학습 가능한 부모 가중치 (레이어별)
+        # 7. 학습 가능한 부모 가중치 (레이어별)
         self.layer_parent_weights = nn.Parameter(torch.ones(num_layers) * 0.5)
         
         # 가중치 초기화
@@ -232,28 +220,13 @@ class InheritanceMLP(nn.Module):
             nn.init.ones_(m.weight)
             nn.init.zeros_(m.bias)
     
-    def reparameterize(self, mu, logvar):
-        """
-        Reparameterization trick for probabilistic output
-        Args:
-            mu: 평균 [batch, num_layers, latent_dim]
-            logvar: log 분산 [batch, num_layers, latent_dim]
-        Returns:
-            샘플링된 잠재벡터 [batch, num_layers, latent_dim]
-        """
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return mu + eps * std
-    
-    def forward(self, w_father, w_mother, return_distribution=False):
+    def forward(self, w_father, w_mother):
         """
         Args:
             w_father: [batch, 18, 512] 아버지 W+ 벡터
             w_mother: [batch, 18, 512] 어머니 W+ 벡터
-            return_distribution: True면 (mu, logvar) 반환
         Returns:
             예측된 자녀 W+ 벡터 [batch, 18, 512]
-            또는 (mu, logvar, sample) 튜플
         """
         batch_size = w_father.size(0)
         
@@ -298,29 +271,7 @@ class InheritanceMLP(nn.Module):
         # [batch, num_layers, latent_dim]로 스택
         w_child_base = torch.stack(layer_outputs, dim=1)
         
-        # Step 6: 확률적 출력 (선택적)
-        if self.use_probabilistic:
-            mu_list = []
-            logvar_list = []
-            for i in range(self.num_layers):
-                mu = self.mu_head[i](w_child_base[:, i, :])
-                logvar = self.logvar_head[i](w_child_base[:, i, :])
-                # logvar를 안정적인 범위로 클램핑
-                logvar = torch.clamp(logvar, min=-10, max=0)  # 2 → 0으로 감소 (안정성 향상)
-                mu_list.append(mu)
-                logvar_list.append(logvar)
-            
-            mu = torch.stack(mu_list, dim=1)  # [batch, num_layers, latent_dim]
-            logvar = torch.stack(logvar_list, dim=1)
-            
-            if return_distribution:
-                w_child_sampled = self.reparameterize(mu, logvar)
-                return mu, logvar, w_child_sampled
-            else:
-                # 학습 시에는 샘플링, 추론 시에도 샘플링 사용 (다양성 확보)
-                return self.reparameterize(mu, logvar)
-        else:
-            return w_child_base
+        return w_child_base
 
 
 # ============================================

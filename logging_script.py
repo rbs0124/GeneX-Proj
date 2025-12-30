@@ -32,7 +32,7 @@ class TrainingLogger:
                     self.history = json.load(f)
                 return self.history
             except Exception as e:
-                print(f"⚠️  기존 기록 로드 실패: {e}")
+                print(f"[WARN]  기존 기록 로드 실패: {e}")
                 return []
         return []
     
@@ -42,7 +42,7 @@ class TrainingLogger:
             with open(self.history_file, 'w', encoding='utf-8') as f:
                 json.dump(self.history, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            print(f"⚠️  기록 저장 실패: {e}")
+            print(f"[WARN]  기록 저장 실패: {e}")
     
     def add_epoch_record(self, 
                          epoch: int,
@@ -105,7 +105,7 @@ class TrainingLogger:
             with open(self.live_metrics_file, 'w', encoding='utf-8') as f:
                 f.write(metrics_line)
         except Exception as e:
-            print(f"⚠️  live metrics 기록 실패: {e}")
+            print(f"[WARN]  live metrics 기록 실패: {e}")
     
     def get_epoch_record(self, epoch: int) -> Optional[Dict[str, Any]]:
         """특정 epoch의 기록 가져오기"""

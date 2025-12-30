@@ -55,7 +55,7 @@ class Config:
 
     # 데이터 설정
     IMG_SIZE = 256
-    BATCH_SIZE = 4  # 테스트용: 2 → 4로 증가
+    BATCH_SIZE = 4  # 8GB GPU: 6은 OOM 발생, 4가 안전
     VAL_SPLIT = 0.1  # 검증 데이터 비율
     NUM_WORKERS = 2
     
@@ -73,11 +73,10 @@ class Config:
     PHASE2_LR_MLP = 1e-5
     PHASE2_LR_ENCODER = 2e-7
     
-    # 손실 가중치 (재조정: 얼굴 형태 학습 우선)
-    W_LATENT = 3.0      # W+ 공간 MSE 손실 (얼굴 구조 학습에 중요 - 증가)
-    W_LPIPS = 1.0       # LPIPS 지각 손실 (감소)
-    W_KL = 0.05         # KL divergence (감소 - 너무 큰 값 방지)
-    W_IDENTITY = 0.1    # Identity 손실 (크게 감소 - 초기에는 형태 학습 우선)
+    # 손실 가중치 (검증 완료: baseline 조합 - 최적 성능)
+    W_LATENT = 3.0      # W+ 공간 MSE 손실 (얼굴 구조 학습)
+    W_LPIPS = 1.0       # LPIPS 지각 손실 (이미지 품질)
+    W_IDENTITY = 0.3    # Identity 손실 (얼굴 유사도) - 증가: 부모 특징 학습 강화
     
     # 단계적 학습 설정
     USE_PROGRESSIVE_TRAINING = True  # 단계적 학습 사용 여부
@@ -89,14 +88,29 @@ class Config:
     GRAD_CLIP = 1.0     # Gradient clipping
     SEED = 42           # 재현성을 위한 시드
     
+    # 빠른 테스트 모드 (품질 확인용)
+    QUICK_TEST_MODE = False  # True: 빠른 테스트, False: 본격 학습 (검증 완료된 가중치로 본격 학습)
+    QUICK_TEST_MAX_SAMPLES = 1000  # 빠른 테스트 시 사용할 최대 샘플 수
+    QUICK_TEST_EPOCHS = 10  # 빠른 테스트 시 epoch 수
+    
     # 검증 및 저장 - 본격 학습 모드
     VAL_EVERY = 1       # 본격 학습: 매 epoch마다 검증
     SAVE_EVERY = 5      # 본격 학습: 5 epoch마다 체크포인트 저장
     SAMPLE_EVERY = 1    # 본격 학습: 매 epoch마다 샘플 이미지 생성
     NUM_SAMPLES = 4     # 본격 학습: 샘플 4개 생성
     
-    # 조기 종료
-    EARLY_STOP_PATIENCE = 15  # 본격 학습: 15 epoch 개선 없으면 종료
+    # 빠른 테스트 모드 설정 (QUICK_TEST_MODE가 True일 때 적용)
+    def get_val_every(self):
+        return 3 if self.QUICK_TEST_MODE else 1
+    
+    def get_sample_every(self):
+        return 5 if self.QUICK_TEST_MODE else 1
+    
+    def get_phase1_epochs(self):
+        return self.QUICK_TEST_EPOCHS if self.QUICK_TEST_MODE else self.PHASE1_EPOCHS
+    
+    # 조기 종료 (Epoch 12 이후 학습 정체 패턴 고려)
+    EARLY_STOP_PATIENCE = 7  # 본격 학습: 7 epoch 개선 없으면 종료 (Epoch 12 이후 정체 고려)
     
     # 체크포인트 재개 (Resume)
     RESUME_FROM = 'auto'  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
@@ -109,7 +123,6 @@ class Config:
     MLP_DROPOUT = 0.1
     MLP_USE_FILM = True
     MLP_USE_ATTENTION = True
-    MLP_USE_PROBABILISTIC = True
 
 # ============================================
 # 유틸리티 함수들
@@ -152,13 +165,13 @@ def load_models(cfg):
     opts = argparse.Namespace(**opts)
     e4e_encoder = pSp(opts).to(cfg.DEVICE)
     e4e_encoder.eval()
-    print("✓ e4e encoder loaded.")
+    print("[OK] e4e encoder loaded.")
 
     # StyleGAN2-ada decoder 로드 (e4e encoder와 호환 가능)
     with open(cfg.STYLEGAN2_CHECKPOINT_PATH, 'rb') as f:
         stylegan_generator = legacy.load_network_pkl(f)['G_ema'].to(cfg.DEVICE)
         stylegan_generator.eval()
-    print("✓ StyleGAN2-ada generator loaded.")
+    print("[OK] StyleGAN2-ada generator loaded.")
 
     # 상속 네트워크(MLP) 인스턴스 생성 (개선된 버전)
     inheritance_mlp = InheritanceMLP(
@@ -167,14 +180,13 @@ def load_models(cfg):
         hidden_dim=cfg.MLP_HIDDEN_DIM,
         use_film=cfg.MLP_USE_FILM,
         use_attention=cfg.MLP_USE_ATTENTION,
-        use_probabilistic=cfg.MLP_USE_PROBABILISTIC,
         dropout=cfg.MLP_DROPOUT
     ).to(cfg.DEVICE)
-    print("✓ Enhanced InheritanceMLP initialized.")
+    print("[OK] Enhanced InheritanceMLP initialized.")
 
     # LPIPS 손실 함수 로드
     lpips_loss_fn = lpips.LPIPS(net='alex').to(cfg.DEVICE).eval()
-    print("✓ LPIPS loss function loaded.")
+    print("[OK] LPIPS loss function loaded.")
 
     # Identity 손실 함수 로드 (ArcFace 기반) - 필수
     print("Identity Loss 로딩 중... (필수)")
@@ -201,7 +213,7 @@ def load_models(cfg):
     
     try:
         id_loss_fn = IDLoss().to(cfg.DEVICE).eval()
-        print("✓ Identity loss function loaded.")
+        print("[OK] Identity loss function loaded.")
         use_identity = True
     except Exception as e:
         print(f"\n❌ 오류: Identity loss 로드 실패!")
@@ -218,15 +230,6 @@ def load_models(cfg):
 # ============================================
 # 손실 함수 계산
 # ============================================
-
-def compute_kl_loss(mu, logvar):
-    """
-    KL divergence 손실 계산 (VAE 스타일)
-    KL(q(z|x) || p(z)) where p(z) = N(0, I)
-    """
-    kl_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(), dim=-1)
-    return kl_loss.mean()
-
 
 def compute_metrics(w_pred, w_real, stylegan_gen):
     """
@@ -274,7 +277,7 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     return metrics
 
 
-def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_probabilistic=False, father_img=None, current_epoch=0):
+def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, father_img=None, current_epoch=0):
     """
     통합 손실 함수 계산
     
@@ -285,7 +288,6 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
         stylegan_gen: StyleGAN2 생성기
         lpips_fn: LPIPS 손실 함수
         id_loss_fn: Identity 손실 함수 (None 가능)
-        use_probabilistic: 확률적 출력 사용 여부
         father_img: 아버지 이미지 (Identity loss 계산용, None 가능)
         current_epoch: 현재 epoch (단계적 학습용)
     
@@ -294,26 +296,10 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
     """
     loss_dict = {}
     
-    # 확률적 출력인 경우
-    if use_probabilistic and isinstance(w_pred, tuple):
-        mu, logvar, w_pred_sample = w_pred
-        
-        # 1. Latent MSE Loss (평균 기준)
-        latent_loss = nn.functional.mse_loss(mu, w_real)
-        loss_dict['latent'] = latent_loss.item()
-        
-        # 2. KL Divergence Loss
-        kl_loss = compute_kl_loss(mu, logvar)
-        loss_dict['kl'] = kl_loss.item()
-        
-        # 이미지 생성은 샘플링된 값 사용
-        w_for_image = w_pred_sample
-    else:
-        # 결정론적 출력
-        latent_loss = nn.functional.mse_loss(w_pred, w_real)
-        loss_dict['latent'] = latent_loss.item()
-        kl_loss = 0
-        w_for_image = w_pred
+    # Latent MSE Loss (결정론적 출력)
+    latent_loss = nn.functional.mse_loss(w_pred, w_real)
+    loss_dict['latent'] = latent_loss.item()
+    w_for_image = w_pred
     
     # 3. LPIPS Loss (이미지 공간)
     with torch.no_grad():
@@ -361,16 +347,13 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
         loss_dict['identity'] = 0.0
     
     # 손실 정규화: 각 손실의 스케일 고려
-    # Latent Loss는 보통 0.1~1.0, LPIPS는 0.1~0.8, Identity는 0.2~2.0, KL은 1.0~10.0
+    # Latent Loss는 보통 0.1~1.0, LPIPS는 0.1~0.8, Identity는 0.2~2.0
     # 따라서 각 손실을 대략 비슷한 스케일로 맞추기 위해 추가 정규화는 선택적
     
     # 총 손실 계산
     total_loss = (cfg.W_LATENT * latent_loss + 
                   cfg.W_LPIPS * lpips_loss +
                   identity_weight * identity_loss)
-    
-    if use_probabilistic and isinstance(w_pred, tuple):
-        total_loss += cfg.W_KL * kl_loss
     
     loss_dict['total'] = total_loss.item()
     
@@ -384,7 +367,7 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, use_
 def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader, current_epoch=0):
     """검증 데이터셋에 대한 평가"""
     inheritance_mlp.eval()
-    total_losses = {'latent': 0, 'lpips': 0, 'kl': 0, 'identity': 0, 'total': 0}
+    total_losses = {'latent': 0, 'lpips': 0, 'identity': 0, 'total': 0}
     num_batches = 0
     
     with torch.no_grad():
@@ -407,15 +390,11 @@ def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_
             _, w_mother = e4e_encoder(mother_img, randomize_noise=False, return_latents=True)
             _, w_child_real = e4e_encoder(child_img, randomize_noise=False, return_latents=True)
             
-            # 예측 (확률적 출력인 경우 분포 정보 받기)
-            if cfg.MLP_USE_PROBABILISTIC:
-                mu, logvar, w_child_pred = inheritance_mlp(w_father, w_mother, return_distribution=True)
-                w_pred = (mu, logvar, w_child_pred)
-            else:
-                w_pred = inheritance_mlp(w_father, w_mother)
+            # 예측
+            w_pred = inheritance_mlp(w_father, w_mother)
             
             # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 current_epoch 전달)
-            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img, current_epoch)
+            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, current_epoch)
             
             for key in total_losses.keys():
                 total_losses[key] += loss_dict.get(key, 0)
@@ -493,7 +472,7 @@ def generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader
     
     save_path = os.path.join(cfg.SAMPLE_DIR, f'epoch_{epoch:04d}.png')
     save_image(result_grid, save_path, nrow=4, padding=2)
-    print(f"✓ 샘플 이미지 저장: {save_path}")
+    print(f"[OK] 샘플 이미지 저장: {save_path}")
     
     inheritance_mlp.train()
 
@@ -570,59 +549,59 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             # 모델 가중치 로드
             if 'model_state_dict' in checkpoint:
                 inheritance_mlp.load_state_dict(checkpoint['model_state_dict'])
-                print("  ✓ 모델 가중치 로드 완료")
+                print("  [OK] 모델 가중치 로드 완료")
             else:
                 # 오래된 형식: state_dict만 있는 경우
                 inheritance_mlp.load_state_dict(checkpoint)
-                print("  ✓ 모델 가중치 로드 완료 (오래된 형식)")
+                print("  [OK] 모델 가중치 로드 완료 (오래된 형식)")
             
             # 옵티마이저 상태 로드
             if 'optimizer_state_dict' in checkpoint:
                 optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-                print("  ✓ 옵티마이저 상태 로드 완료")
+                print("  [OK] 옵티마이저 상태 로드 완료")
             
             # 스케줄러 상태 로드
             if 'scheduler_state_dict' in checkpoint:
                 scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-                print("  ✓ 스케줄러 상태 로드 완료")
+                print("  [OK] 스케줄러 상태 로드 완료")
             
             # epoch 및 학습 상태 로드
             if 'epoch' in checkpoint:
                 start_epoch = checkpoint['epoch'] + 1  # 다음 epoch부터 시작
-                print(f"  ✓ Epoch {checkpoint['epoch']}까지 완료 → Epoch {start_epoch}부터 재개")
+                print(f"  [OK] Epoch {checkpoint['epoch']}까지 완료 → Epoch {start_epoch}부터 재개")
             
             if 'best_val_loss' in checkpoint:
                 best_val_loss = checkpoint['best_val_loss']
-                print(f"  ✓ 베스트 검증 손실: {best_val_loss:.6f}")
+                print(f"  [OK] 베스트 검증 손실: {best_val_loss:.6f}")
             
             if 'patience_counter' in checkpoint:
                 patience_counter = checkpoint['patience_counter']
-                print(f"  ✓ 조기 종료 카운터: {patience_counter}/{cfg.EARLY_STOP_PATIENCE}")
+                print(f"  [OK] 조기 종료 카운터: {patience_counter}/{cfg.EARLY_STOP_PATIENCE}")
             
             if 'train_history' in checkpoint:
                 # 기존 기록을 logger에 로드
                 logger.history = checkpoint['train_history']
                 train_history = logger.history
                 logger.save_history()  # 파일에도 저장
-                print(f"  ✓ 학습 기록 로드 완료 ({len(train_history)}개 epoch)")
+                print(f"  [OK] 학습 기록 로드 완료 ({len(train_history)}개 epoch)")
             
             print(f"✅ 체크포인트 재개 완료! Epoch {start_epoch}부터 학습 시작")
             
         except Exception as e:
-            print(f"  ⚠️  체크포인트 로드 실패: {e}")
+            print(f"  [WARN]  체크포인트 로드 실패: {e}")
             print(f"  → 새로 시작합니다...")
             start_epoch = 1
     else:
         if cfg.RESUME_FROM is not None:
-            print(f"⚠️  체크포인트를 찾을 수 없습니다: {resume_path}")
+            print(f"[WARN]  체크포인트를 찾을 수 없습니다: {resume_path}")
             print(f"  → 새로 시작합니다...")
         else:
-            print(f"🚀 새로운 학습 시작")
+            print(f"[START] 새로운 학습 시작")
 
     inheritance_mlp.train()
     
     for epoch in range(start_epoch, cfg.PHASE1_EPOCHS + 1):
-        epoch_losses = {'latent': 0, 'lpips': 0, 'kl': 0, 'identity': 0, 'total': 0}
+        epoch_losses = {'latent': 0, 'lpips': 0, 'identity': 0, 'total': 0}
         num_batches = 0
         
         # 학습 루프
@@ -650,14 +629,10 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                 _, w_child_real = e4e_encoder(child_img, randomize_noise=False, return_latents=True)
             
             # 자녀 W+ 예측
-            if cfg.MLP_USE_PROBABILISTIC:
-                mu, logvar, w_child_pred = inheritance_mlp(w_father, w_mother, return_distribution=True)
-                w_pred = (mu, logvar, w_child_pred)
-            else:
-                w_pred = inheritance_mlp(w_father, w_mother)
+            w_pred = inheritance_mlp(w_father, w_mother)
             
             # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 epoch 전달)
-            loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, cfg.MLP_USE_PROBABILISTIC, father_img, epoch)
+            loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
             
             # 역전파
             loss.backward()
@@ -671,6 +646,10 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             for key in epoch_losses.keys():
                 epoch_losses[key] += loss_dict.get(key, 0)
             num_batches += 1
+            
+            # 메모리 정리 (매 50 배치마다)
+            if num_batches % 50 == 0:
+                torch.cuda.empty_cache()
             
             # 진행 상황 표시 (손실 정보 추가)
             if num_batches % 10 == 0:  # 10 배치마다 지표 표시
@@ -694,7 +673,6 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                     'loss': f"{loss_dict['total']:.4f}",
                     'latent': f"{loss_dict.get('latent', 0):.4f}",
                     'lpips': f"{loss_dict.get('lpips', 0):.4f}",
-                    'kl': f"{loss_dict.get('kl', 0):.4f}",
                     'identity': f"{loss_dict.get('identity', 0):.4f}{identity_weight_info}"
                 })
                 # 최신 상태 한 줄 로깅
@@ -711,18 +689,16 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
         print(f"   - Total Loss: {avg_train_loss['total']:.6f}")
         print(f"   - Latent MSE: {avg_train_loss['latent']:.6f}")
         print(f"   - LPIPS Loss: {avg_train_loss.get('lpips', 0):.6f}")
-        print(f"   - KL Loss: {avg_train_loss.get('kl', 0):.6f}")
         print(f"   - Identity Loss: {avg_train_loss.get('identity', 0):.6f}")
         
         # 검증
-        if epoch % cfg.VAL_EVERY == 0:
+        val_every = cfg.get_val_every()
+        if epoch % val_every == 0:
             print(f"\n[Epoch {epoch}] 검증 중...")
             avg_val_loss = validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, val_loader, epoch)
             
             print(f"Train Loss: {avg_train_loss['total']:.4f} | Val Loss: {avg_val_loss['total']:.4f}")
             print(f"  - Latent: {avg_val_loss['latent']:.4f} | LPIPS: {avg_val_loss['lpips']:.4f}")
-            if cfg.MLP_USE_PROBABILISTIC:
-                print(f"  - KL: {avg_val_loss['kl']:.4f}")
             
             # 단계적 학습 정보 출력 및 Identity 가중치 계산
             current_identity_weight = 0.0
@@ -761,7 +737,7 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                     'val_loss': best_val_loss,
                     'config': cfg.__dict__
                 }, save_path)
-                print(f"✓ 베스트 모델 저장: {save_path}")
+                print(f"[OK] 베스트 모델 저장: {save_path}")
             else:
                 patience_counter += 1
             
@@ -788,10 +764,11 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                 'train_history': logger.history,
                 'config': cfg.__dict__
             }, save_path)
-            print(f"✓ 체크포인트 저장: {save_path} (재개 가능)")
+            print(f"[OK] 체크포인트 저장: {save_path} (재개 가능)")
         
         # 샘플 이미지 생성
-        if epoch % cfg.SAMPLE_EVERY == 0:
+        sample_every = cfg.get_sample_every()
+        if epoch % sample_every == 0:
             generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader, epoch, cfg.NUM_SAMPLES)
         
         # 조기 종료
@@ -845,7 +822,7 @@ def main():
     # 설정 저장
     config_save_path = os.path.join(cfg.LOG_DIR, 'config.json')
     save_config(cfg, config_save_path)
-    print(f"✓ Config saved to {config_save_path}")
+    print(f"[OK] Config saved to {config_save_path}")
     
     # 디바이스 확인
     print(f"\n사용 디바이스: {cfg.DEVICE}")
@@ -860,9 +837,9 @@ def main():
     e4e_encoder, stylegan_generator, inheritance_mlp, lpips_loss_fn, id_loss_fn, use_identity = load_models(cfg)
     
     if use_identity:
-        print(f"✓ Identity Loss 활성화됨 (가중치: {cfg.W_IDENTITY})")
+        print(f"[OK] Identity Loss 활성화됨 (가중치: {cfg.W_IDENTITY})")
     else:
-        print(f"⚠️  Identity Loss 비활성화됨")
+        print(f"[WARN]  Identity Loss 비활성화됨")
     
     # 모델 파라미터 수 출력
     mlp_params = sum(p.numel() for p in inheritance_mlp.parameters() if p.requires_grad)
@@ -882,7 +859,23 @@ def main():
     # 전체 데이터셋 로드
     full_dataset = FamilyDataset(mapping_file_path=cfg.DATASET_MAP_PATH, transform=transform)
     print(f"전체 데이터셋 크기: {len(full_dataset)}")
-    print(f"🚀 본격 학습 모드: 전체 데이터셋 사용")
+    
+    # 빠른 테스트 모드: 데이터셋 제한
+    if cfg.QUICK_TEST_MODE:
+        original_size = len(full_dataset)
+        # 랜덤 샘플링 (재현성을 위해 SEED 사용)
+        import random
+        random.seed(cfg.SEED)
+        all_indices = list(range(len(full_dataset)))
+        random.shuffle(all_indices)
+        selected_indices = sorted(all_indices[:cfg.QUICK_TEST_MAX_SAMPLES])
+        
+        # Subset 생성
+        from torch.utils.data import Subset
+        full_dataset = Subset(full_dataset, selected_indices)
+        print(f"[FAST] 빠른 테스트 모드: {len(full_dataset)}개 샘플 사용 (전체의 {len(full_dataset)/original_size*100:.1f}%)")
+    else:
+        print(f"[START] 본격 학습 모드: 전체 데이터셋 사용")
     
     # Train/Val 분리
     val_size = int(len(full_dataset) * cfg.VAL_SPLIT)
@@ -915,17 +908,38 @@ def main():
     
     print(f"학습 배치 수: {len(train_loader)} | 검증 배치 수: {len(val_loader)}")
     
-    # 3. Phase 1 학습 실행
+    # 3. Phase 1 학습 시작
+    print("\n" + "="*60)
+    if cfg.QUICK_TEST_MODE:
+        print("Phase 1: Training Inheritance Network Only (빠른 테스트 모드)")
+        print(f"  - Epoch: {cfg.get_phase1_epochs()}")
+        print(f"  - 데이터셋: {len(train_loader.dataset)}개")
+        print(f"  - 검증 빈도: {cfg.get_val_every()} epoch마다")
+        print(f"  - 샘플 생성: {cfg.get_sample_every()} epoch마다")
+    else:
+        print("Phase 1: Training Inheritance Network Only")
+    print("="*60)
+    
+    # 빠른 테스트 모드: epoch 수 조정
+    original_epochs = cfg.PHASE1_EPOCHS
+    if cfg.QUICK_TEST_MODE:
+        cfg.PHASE1_EPOCHS = cfg.QUICK_TEST_EPOCHS
+    
+    # 4. Phase 1 학습 실행
     train_phase1(
         cfg, 
         e4e_encoder, 
         inheritance_mlp, 
         stylegan_generator, 
-        lpips_loss_fn,
-        id_loss_fn,
+        lpips_loss_fn, 
+        id_loss_fn, 
         train_loader, 
         val_loader
     )
+    
+    # 원래 epoch 수 복원
+    if cfg.QUICK_TEST_MODE:
+        cfg.PHASE1_EPOCHS = original_epochs
     
     # 4. Phase 2는 추후 구현
     # 베스트 모델 로드 후 Phase 2 실행
@@ -934,7 +948,7 @@ def main():
     # train_phase2(cfg, e4e_encoder, stylegan_generator, inheritance_mlp, lpips_loss_fn, train_loader, val_loader)
     
     print("\n" + "="*60)
-    print("🎉 전체 학습 완료!")
+    print("[DONE] 전체 학습 완료!")
     print("="*60)
     
     # 학습 완료 후 검증 단계
@@ -945,43 +959,43 @@ def main():
     # 1. 베스트 모델 파일 존재 확인
     best_model_path = os.path.join(cfg.OUTPUT_DIR, 'best_mlp_phase1.pt')
     if os.path.exists(best_model_path):
-        print(f"✓ 베스트 모델 파일 존재: {best_model_path}")
+        print(f"[OK] 베스트 모델 파일 존재: {best_model_path}")
         try:
             best_ckpt = torch.load(best_model_path, map_location='cpu')
             print(f"  - Epoch: {best_ckpt.get('epoch', 'N/A')}")
             print(f"  - Val Loss: {best_ckpt.get('val_loss', 'N/A'):.6f}")
             print(f"  - 모델 상태 딕셔너리 로드 성공")
         except Exception as e:
-            print(f"  ⚠️  경고: 베스트 모델 파일 로드 실패 - {e}")
+            print(f"  [WARN]  경고: 베스트 모델 파일 로드 실패 - {e}")
     else:
-        print(f"⚠️  경고: 베스트 모델 파일을 찾을 수 없습니다: {best_model_path}")
+        print(f"[WARN]  경고: 베스트 모델 파일을 찾을 수 없습니다: {best_model_path}")
     
     # 2. 체크포인트 파일들 확인
     checkpoint_files = [f for f in os.listdir(cfg.OUTPUT_DIR) if f.startswith('mlp_phase1_epoch_') and f.endswith('.pt')]
     if checkpoint_files:
-        print(f"✓ 저장된 체크포인트 파일: {len(checkpoint_files)}개")
+        print(f"[OK] 저장된 체크포인트 파일: {len(checkpoint_files)}개")
         for f in sorted(checkpoint_files):
             file_path = os.path.join(cfg.OUTPUT_DIR, f)
             size_mb = os.path.getsize(file_path) / (1024 * 1024)
             print(f"  - {f} ({size_mb:.2f} MB)")
     else:
-        print(f"⚠️  경고: 체크포인트 파일이 없습니다")
+        print(f"[WARN]  경고: 체크포인트 파일이 없습니다")
     
     # 3. 샘플 이미지 파일 확인
     sample_files = [f for f in os.listdir(cfg.SAMPLE_DIR) if f.endswith('.png')]
     if sample_files:
-        print(f"✓ 생성된 샘플 이미지: {len(sample_files)}개")
+        print(f"[OK] 생성된 샘플 이미지: {len(sample_files)}개")
         for f in sorted(sample_files)[:5]:  # 최대 5개만 출력
             print(f"  - {f}")
         if len(sample_files) > 5:
             print(f"  ... 외 {len(sample_files) - 5}개")
     else:
-        print(f"⚠️  경고: 샘플 이미지 파일이 없습니다")
+        print(f"[WARN]  경고: 샘플 이미지 파일이 없습니다")
     
     # 4. 로그 파일 확인
     log_files = [f for f in os.listdir(cfg.LOG_DIR) if f.endswith('.json')]
     if log_files:
-        print(f"✓ 생성된 로그 파일: {len(log_files)}개")
+        print(f"[OK] 생성된 로그 파일: {len(log_files)}개")
         for f in log_files:
             print(f"  - {f}")
     
@@ -1012,11 +1026,11 @@ def main():
                     # stylegan2-ada synthesis는 텐서를 직접 받음
                     pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const')
                     
-                print(f"  ✓ 추론 테스트 성공: 이미지 생성 완료 ({pred_img.shape})")
+                print(f"  [OK] 추론 테스트 성공: 이미지 생성 완료 ({pred_img.shape})")
             else:
-                print(f"  ⚠️  경고: 테스트 샘플을 찾을 수 없습니다")
+                print(f"  [WARN]  경고: 테스트 샘플을 찾을 수 없습니다")
         except Exception as e:
-            print(f"  ⚠️  경고: 추론 테스트 실패 - {e}")
+            print(f"  [WARN]  경고: 추론 테스트 실패 - {e}")
     
     print("\n" + "="*60)
     print("📊 최종 결과 요약")

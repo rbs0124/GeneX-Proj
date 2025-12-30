@@ -61,7 +61,7 @@ class FamilyDataset(Dataset):
             warnings.warn(f"{len(invalid_rows)}개의 유효하지 않은 데이터 발견. 해당 행 제거 중...")
             self.mapping_df = self.mapping_df.drop(invalid_rows).reset_index(drop=True)
         
-        print(f"✓ 검증 완료: {len(self.mapping_df)}개의 유효한 샘플")
+        print(f"[OK] 검증 완료: {len(self.mapping_df)}개의 유효한 샘플")
     
     def __len__(self):
         """데이터셋의 전체 샘플 수를 반환"""

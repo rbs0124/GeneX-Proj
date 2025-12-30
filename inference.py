@@ -32,7 +32,6 @@ class Config:
     MLP_DROPOUT = 0.1
     MLP_USE_FILM = True
     MLP_USE_ATTENTION = True
-    MLP_USE_PROBABILISTIC = True
 
 
 # === 모델 로드 ===
@@ -53,13 +52,13 @@ def load_inference_models(cfg, mlp_checkpoint_path=None):
     opts = argparse.Namespace(**opts)
     e4e_encoder = pSp(opts).to(cfg.DEVICE)
     e4e_encoder.eval()
-    print("✓ e4e encoder loaded")
+    print("[OK] e4e encoder loaded")
     
     # StyleGAN2-ada decoder 로드 (e4e encoder와 호환 가능)
     with open(cfg.STYLEGAN2_CHECKPOINT_PATH, 'rb') as f:
         stylegan_generator = legacy.load_network_pkl(f)['G_ema'].to(cfg.DEVICE)
         stylegan_generator.eval()
-    print("✓ StyleGAN2-ada generator loaded")
+    print("[OK] StyleGAN2-ada generator loaded")
 
     # 학습된 상속 네트워크(MLP) 로드
     inheritance_mlp = InheritanceMLP(
@@ -68,7 +67,6 @@ def load_inference_models(cfg, mlp_checkpoint_path=None):
         hidden_dim=cfg.MLP_HIDDEN_DIM,
         use_film=cfg.MLP_USE_FILM,
         use_attention=cfg.MLP_USE_ATTENTION,
-        use_probabilistic=cfg.MLP_USE_PROBABILISTIC,
         dropout=cfg.MLP_DROPOUT
     ).to(cfg.DEVICE)
     
@@ -76,12 +74,12 @@ def load_inference_models(cfg, mlp_checkpoint_path=None):
     checkpoint = torch.load(cfg.MLP_CHECKPOINT_PATH, map_location=cfg.DEVICE)
     if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
         inheritance_mlp.load_state_dict(checkpoint['model_state_dict'])
-        print(f"✓ InheritanceMLP loaded from: {cfg.MLP_CHECKPOINT_PATH}")
+        print(f"[OK] InheritanceMLP loaded from: {cfg.MLP_CHECKPOINT_PATH}")
         print(f"  - Epoch: {checkpoint.get('epoch', 'N/A')}")
         print(f"  - Val Loss: {checkpoint.get('val_loss', 'N/A'):.4f}" if 'val_loss' in checkpoint else "")
     else:
         inheritance_mlp.load_state_dict(checkpoint)
-        print(f"✓ InheritanceMLP loaded from: {cfg.MLP_CHECKPOINT_PATH}")
+        print(f"[OK] InheritanceMLP loaded from: {cfg.MLP_CHECKPOINT_PATH}")
     
     inheritance_mlp.eval()
     print("="*60)
@@ -160,8 +158,8 @@ def main():
     try:
         father_img = preprocess_image(args.father_path, transform, cfg.DEVICE)
         mother_img = preprocess_image(args.mother_path, transform, cfg.DEVICE)
-        print(f"✓ 아버지: {args.father_path}")
-        print(f"✓ 어머니: {args.mother_path}")
+        print(f"[OK] 아버지: {args.father_path}")
+        print(f"[OK] 어머니: {args.mother_path}")
     except FileNotFoundError as e:
         print(f"오류: {e}")
         return
