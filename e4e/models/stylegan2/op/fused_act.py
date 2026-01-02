@@ -1,18 +1,7 @@
-import os
-
 import torch
 from torch import nn
 from torch.autograd import Function
-from torch.utils.cpp_extension import load
-
-module_path = os.path.dirname(__file__)
-fused = load(
-    'fused',
-    sources=[
-        os.path.join(module_path, 'fused_bias_act.cpp'),
-        os.path.join(module_path, 'fused_bias_act_kernel.cu'),
-    ],
-)
+from torch.nn import functional as F
 
 
 class FusedLeakyReLUFunctionBackward(Function):
@@ -22,14 +11,10 @@ class FusedLeakyReLUFunctionBackward(Function):
         ctx.negative_slope = negative_slope
         ctx.scale = scale
 
-        empty = grad_output.new_empty(0)
-
-        grad_input = fused.fused_bias_act(
-            grad_output, empty, out, 3, 1, negative_slope, scale
-        )
+        # PyTorch Native: LeakyReLU backward
+        grad_input = F.leaky_relu(grad_output, negative_slope=negative_slope) * scale
 
         dim = [0]
-
         if grad_input.ndim > 2:
             dim += list(range(2, grad_input.ndim))
 
@@ -40,9 +25,13 @@ class FusedLeakyReLUFunctionBackward(Function):
     @staticmethod
     def backward(ctx, gradgrad_input, gradgrad_bias):
         out, = ctx.saved_tensors
-        gradgrad_out = fused.fused_bias_act(
-            gradgrad_input, gradgrad_bias, out, 3, 1, ctx.negative_slope, ctx.scale
-        )
+        # PyTorch Native: LeakyReLU second backward
+        gradgrad_out = F.leaky_relu(gradgrad_input, negative_slope=ctx.negative_slope) * ctx.scale
+        if gradgrad_bias is not None:
+            # Add bias gradient
+            bias_shape = [1] * gradgrad_out.ndim
+            bias_shape[1] = gradgrad_bias.shape[0]
+            gradgrad_out = gradgrad_out + gradgrad_bias.view(bias_shape)
 
         return gradgrad_out, None, None, None
 
@@ -50,8 +39,14 @@ class FusedLeakyReLUFunctionBackward(Function):
 class FusedLeakyReLUFunction(Function):
     @staticmethod
     def forward(ctx, input, bias, negative_slope, scale):
-        empty = input.new_empty(0)
-        out = fused.fused_bias_act(input, bias, empty, 3, 0, negative_slope, scale)
+        # PyTorch Native: Add bias and apply LeakyReLU
+        if bias is not None:
+            # Reshape bias to match input dimensions
+            bias_shape = [1] * input.ndim
+            bias_shape[1] = bias.shape[0]
+            input = input + bias.view(bias_shape)
+        
+        out = F.leaky_relu(input, negative_slope=negative_slope) * scale
         ctx.save_for_backward(out)
         ctx.negative_slope = negative_slope
         ctx.scale = scale

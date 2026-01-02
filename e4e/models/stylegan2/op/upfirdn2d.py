@@ -1,17 +1,6 @@
-import os
-
 import torch
 from torch.autograd import Function
-from torch.utils.cpp_extension import load
-
-module_path = os.path.dirname(__file__)
-upfirdn2d_op = load(
-    'upfirdn2d',
-    sources=[
-        os.path.join(module_path, 'upfirdn2d.cpp'),
-        os.path.join(module_path, 'upfirdn2d_kernel.cu'),
-    ],
-)
+from torch.nn import functional as F
 
 
 class UpFirDn2dBackward(Function):
@@ -25,7 +14,8 @@ class UpFirDn2dBackward(Function):
 
         grad_output = grad_output.reshape(-1, out_size[0], out_size[1], 1)
 
-        grad_input = upfirdn2d_op.upfirdn2d(
+        # PyTorch Native implementation
+        grad_input = upfirdn2d_native(
             grad_output,
             grad_kernel,
             down_x,
@@ -38,6 +28,11 @@ class UpFirDn2dBackward(Function):
             g_pad_y1,
         )
         grad_input = grad_input.view(in_size[0], in_size[1], in_size[2], in_size[3])
+        
+        # 크기 보정 (안전장치)
+        expected_shape = (in_size[0], in_size[1], in_size[2], in_size[3])
+        if grad_input.shape != expected_shape:
+            grad_input = grad_input[:, :, :in_size[2], :in_size[3]]
 
         ctx.save_for_backward(kernel)
 
@@ -62,7 +57,8 @@ class UpFirDn2dBackward(Function):
 
         gradgrad_input = gradgrad_input.reshape(-1, ctx.in_size[2], ctx.in_size[3], 1)
 
-        gradgrad_out = upfirdn2d_op.upfirdn2d(
+        # PyTorch Native implementation
+        gradgrad_out = upfirdn2d_native(
             gradgrad_input,
             kernel,
             ctx.up_x,
@@ -112,11 +108,16 @@ class UpFirDn2d(Function):
 
         ctx.g_pad = (g_pad_x0, g_pad_x1, g_pad_y0, g_pad_y1)
 
-        out = upfirdn2d_op.upfirdn2d(
+        # PyTorch Native implementation
+        out = upfirdn2d_native(
             input, kernel, up_x, up_y, down_x, down_y, pad_x0, pad_x1, pad_y0, pad_y1
         )
         # out = out.view(major, out_h, out_w, minor)
         out = out.view(-1, channel, out_h, out_w)
+        
+        # 크기 보정 (안전장치)
+        if out.shape[2] != out_h or out.shape[3] != out_w:
+            out = out[:, :, :out_h, :out_w]
 
         return out
 
@@ -150,13 +151,24 @@ def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
 def upfirdn2d_native(
         input, kernel, up_x, up_y, down_x, down_y, pad_x0, pad_x1, pad_y0, pad_y1
 ):
+    """PyTorch Native implementation of upfirdn2d (upsample, filter, downsample)"""
     _, in_h, in_w, minor = input.shape
     kernel_h, kernel_w = kernel.shape
+    
+    # 커널 차원 자동 변환 (2D -> 4D)
+    if kernel.ndim == 2:
+        kernel = kernel.view(1, 1, kernel_h, kernel_w)
+    elif kernel.ndim == 4:
+        pass  # 이미 4D
+    else:
+        raise ValueError(f"Kernel must be 2D or 4D, got {kernel.ndim}D")
 
+    # 1. Upsample by inserting zeros
     out = input.view(-1, in_h, 1, in_w, 1, minor)
     out = F.pad(out, [0, 0, 0, up_x - 1, 0, 0, 0, up_y - 1])
     out = out.view(-1, in_h * up_y, in_w * up_x, minor)
 
+    # 2. Pad (항상 적용, 조건 제거)
     out = F.pad(
         out, [0, 0, max(pad_x0, 0), max(pad_x1, 0), max(pad_y0, 0), max(pad_y1, 0)]
     )
@@ -167,18 +179,26 @@ def upfirdn2d_native(
           :,
           ]
 
-    out = out.permute(0, 3, 1, 2)
+    # 3. Convolve with filter
+    out = out.permute(0, 3, 1, 2)  # [B*C, H, W, minor] -> [B*C, minor, H, W]
     out = out.reshape(
         [-1, 1, in_h * up_y + pad_y0 + pad_y1, in_w * up_x + pad_x0 + pad_x1]
     )
-    w = torch.flip(kernel, [0, 1]).view(1, 1, kernel_h, kernel_w)
+    
+    # 커널을 4D로 변환 (이미 변환됨)
+    w = torch.flip(kernel.view(kernel_h, kernel_w), [0, 1]).view(1, 1, kernel_h, kernel_w)
     out = F.conv2d(out, w)
+    
+    # 4. Reshape and downsample
     out = out.reshape(
         -1,
         minor,
         in_h * up_y + pad_y0 + pad_y1 - kernel_h + 1,
         in_w * up_x + pad_x0 + pad_x1 - kernel_w + 1,
     )
-    out = out.permute(0, 2, 3, 1)
+    out = out.permute(0, 2, 3, 1)  # [B*C, minor, H, W] -> [B*C, H, W, minor]
 
-    return out[:, ::down_y, ::down_x, :]
+    # 5. Downsample
+    out = out[:, ::down_y, ::down_x, :]
+    
+    return out

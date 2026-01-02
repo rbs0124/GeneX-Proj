@@ -23,8 +23,19 @@ from datetime import datetime
 import json
 import glob
 
-# GPU 아키텍처 설정 (사용자 환경에 맞게 조정 가능)
-os.environ['TORCH_CUDA_ARCH_LIST'] = '8.6'
+# GPU 아키텍처 설정 (Colab A100 환경 감지 및 최적화)
+IS_COLAB = 'COLAB_GPU' in os.environ or 'google.colab' in str(sys.modules.keys())
+
+# Colab A100 환경에서는 CUDA 아키텍처 설정 제거 (자동 감지)
+# A100은 8.0, 로컬 환경은 필요시 설정
+if not IS_COLAB:
+    # 로컬 환경: GPU에 맞게 설정 (예: RTX 3090 = 8.6, A100 = 8.0)
+    if 'TORCH_CUDA_ARCH_LIST' not in os.environ:
+        os.environ['TORCH_CUDA_ARCH_LIST'] = '8.6'  # 기본값 (RTX 30/40 시리즈)
+else:
+    # Colab 환경: 자동 감지 사용, 환경 변수 제거
+    if 'TORCH_CUDA_ARCH_LIST' in os.environ:
+        del os.environ['TORCH_CUDA_ARCH_LIST']
 
 # 경로 설정 (e4e와 stylegan2를 sys.path에 추가)
 project_root = os.path.dirname(os.path.abspath(__file__))
@@ -55,12 +66,74 @@ class Config:
 
     # 데이터 설정
     IMG_SIZE = 256
-    BATCH_SIZE = 4  # 8GB GPU: 6은 OOM 발생, 4가 안전
+    # 배치 사이즈: GPU 환경에 따라 자동 조정
+    BATCH_SIZE = 4  # 기본값 (8GB GPU)
     VAL_SPLIT = 0.1  # 검증 데이터 비율
-    NUM_WORKERS = 2
+    NUM_WORKERS = 2  # 기본값
     
     # 디바이스 설정
     DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    
+    # A100 GPU 최적화 설정
+    USE_MIXED_PRECISION = False  # Mixed Precision Training (FP16/BF16)
+    USE_TF32 = True  # TensorFloat-32 (A100 최적화)
+    USE_CUDNN_BENCHMARK = True  # cuDNN 벤치마킹 (성능 향상)
+    
+    @classmethod
+    def detect_gpu_and_optimize(cls):
+        """GPU 환경 감지 및 자동 최적화"""
+        if not torch.cuda.is_available():
+            return
+        
+        gpu_name = torch.cuda.get_device_name(0)
+        gpu_memory = torch.cuda.get_device_properties(0).total_memory / 1024**3  # GB
+        
+        print(f"[GPU 감지] {gpu_name} ({gpu_memory:.1f} GB)")
+        
+        # A100 감지 (Colab Pro+)
+        if 'A100' in gpu_name or gpu_memory >= 40:
+            print("[A100 최적화 적용]")
+            cls.BATCH_SIZE = 16  # A100: 40GB VRAM
+            cls.NUM_WORKERS = 8  # A100: 더 많은 워커 사용 가능
+            cls.USE_MIXED_PRECISION = True  # FP16/BF16 활성화
+            cls.USE_TF32 = True  # TF32 활성화
+            cls.USE_CUDNN_BENCHMARK = True
+            print(f"  - 배치 사이즈: {cls.BATCH_SIZE}")
+            print(f"  - 워커 수: {cls.NUM_WORKERS}")
+            print(f"  - Mixed Precision: {cls.USE_MIXED_PRECISION}")
+            print(f"  - TF32: {cls.USE_TF32}")
+        # V100 감지
+        elif 'V100' in gpu_name or (gpu_memory >= 16 and gpu_memory < 40):
+            print("[V100 최적화 적용]")
+            cls.BATCH_SIZE = 8
+            cls.NUM_WORKERS = 4
+            cls.USE_MIXED_PRECISION = True
+            cls.USE_TF32 = False  # V100은 TF32 미지원
+            cls.USE_CUDNN_BENCHMARK = True
+        # T4 감지 (Colab 무료)
+        elif 'T4' in gpu_name or (gpu_memory >= 12 and gpu_memory < 16):
+            print("[T4 최적화 적용]")
+            cls.BATCH_SIZE = 6
+            cls.NUM_WORKERS = 2
+            cls.USE_MIXED_PRECISION = True
+            cls.USE_TF32 = False
+            cls.USE_CUDNN_BENCHMARK = True
+        # 일반 GPU (8GB 이하)
+        else:
+            print(f"[일반 GPU] 배치 사이즈: {cls.BATCH_SIZE} (기본값)")
+            cls.USE_MIXED_PRECISION = False
+            cls.USE_TF32 = False
+            cls.USE_CUDNN_BENCHMARK = True
+        
+        # PyTorch 최적화 설정 적용
+        if cls.USE_TF32:
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            print("  - TF32 활성화됨")
+        
+        if cls.USE_CUDNN_BENCHMARK:
+            torch.backends.cudnn.benchmark = True
+            print("  - cuDNN 벤치마킹 활성화됨")
 
     # Phase 1 설정 (MLP만 학습) - 본격 학습 모드
     PHASE1_EPOCHS = 50  # 본격 학습: 50 epoch
@@ -481,7 +554,7 @@ def generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader
 # Phase 1: MLP만 학습
 # ============================================
 
-def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, train_loader, val_loader):
+def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_fn, train_loader, val_loader, scaler=None):
     """Phase 1: MLP만 학습 (e4e 고정)"""
     print("\n" + "="*60)
     print("Phase 1: Training Inheritance Network Only")
@@ -622,25 +695,46 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
 
             optimizer.zero_grad()
 
-            # W+ 인코딩 (e4e는 고정)
+            # W+ 인코딩 (e4e는 고정, 항상 FP32)
             with torch.no_grad():
                 _, w_father = e4e_encoder(father_img, randomize_noise=False, return_latents=True)
                 _, w_mother = e4e_encoder(mother_img, randomize_noise=False, return_latents=True)
                 _, w_child_real = e4e_encoder(child_img, randomize_noise=False, return_latents=True)
             
-            # 자녀 W+ 예측
-            w_pred = inheritance_mlp(w_father, w_mother)
-            
-            # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 epoch 전달)
-            loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
-            
-            # 역전파
-            loss.backward()
-            
-            # Gradient clipping
-            torch.nn.utils.clip_grad_norm_(inheritance_mlp.parameters(), cfg.GRAD_CLIP)
-            
-            optimizer.step()
+            # Mixed Precision Training 적용
+            if cfg.USE_MIXED_PRECISION and scaler is not None:
+                with torch.cuda.amp.autocast():
+                    # 자녀 W+ 예측
+                    w_pred = inheritance_mlp(w_father, w_mother)
+                    
+                    # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 epoch 전달)
+                    loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
+                
+                # 역전파 (Mixed Precision)
+                scaler.scale(loss).backward()
+                
+                # Gradient clipping (Mixed Precision)
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(inheritance_mlp.parameters(), cfg.GRAD_CLIP)
+                
+                # 옵티마이저 스텝 (Mixed Precision)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                # 일반 학습 (FP32)
+                # 자녀 W+ 예측
+                w_pred = inheritance_mlp(w_father, w_mother)
+                
+                # 손실 계산
+                loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
+                
+                # 역전파
+                loss.backward()
+                
+                # Gradient clipping
+                torch.nn.utils.clip_grad_norm_(inheritance_mlp.parameters(), cfg.GRAD_CLIP)
+                
+                optimizer.step()
 
             # 손실 누적
             for key in epoch_losses.keys():
@@ -824,11 +918,18 @@ def main():
     save_config(cfg, config_save_path)
     print(f"[OK] Config saved to {config_save_path}")
     
-    # 디바이스 확인
+    # GPU 환경 감지 및 자동 최적화
     print(f"\n사용 디바이스: {cfg.DEVICE}")
     if cfg.DEVICE.type == 'cuda':
+        Config.detect_gpu_and_optimize()
         print(f"GPU: {torch.cuda.get_device_name(0)}")
         print(f"VRAM: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB")
+    
+    # Mixed Precision Training 설정
+    scaler = None
+    if cfg.USE_MIXED_PRECISION:
+        scaler = torch.cuda.amp.GradScaler()
+        print(f"[Mixed Precision] FP16/BF16 활성화됨")
 
     # 1. 모델 로드
     print("\n" + "="*60)
@@ -928,6 +1029,15 @@ def main():
     # 4. Phase 1 학습 실행
     train_phase1(
         cfg, 
+        e4e_encoder, 
+        inheritance_mlp, 
+        stylegan_generator, 
+        lpips_loss_fn, 
+        id_loss_fn, 
+        train_loader, 
+        val_loader,
+        scaler=scaler
+    ) 
         e4e_encoder, 
         inheritance_mlp, 
         stylegan_generator, 
