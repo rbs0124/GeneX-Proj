@@ -342,11 +342,13 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     
     # 3. 생성된 이미지와 실제 이미지 비교 (선택적, 계산량 많음)
     with torch.no_grad():
-        # stylegan2-ada synthesis는 텐서를 직접 받음
-        pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const')
-        pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
-        real_img = stylegan_gen.synthesis(w_real, noise_mode='const')
-        real_img = F.interpolate(real_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+        # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
+        with torch.cuda.amp.autocast(enabled=False):
+            # stylegan2-ada synthesis는 텐서를 직접 받음
+            pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const')
+            pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+            real_img = stylegan_gen.synthesis(w_real, noise_mode='const')
+            real_img = F.interpolate(real_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
         
         # 이미지 공간 코사인 유사도
         pred_img_flat = pred_img.view(pred_img.size(0), -1)
@@ -386,12 +388,15 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, fath
     w_for_image = w_pred
     
     # 3. LPIPS Loss (이미지 공간)
+    # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
     with torch.no_grad():
-        # stylegan2-ada synthesis는 텐서를 직접 받음
-        img_real = stylegan_gen.synthesis(w_real, noise_mode='const')
-        img_real = F.interpolate(img_real, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
-    img_pred = stylegan_gen.synthesis(w_for_image, noise_mode='const')
-    img_pred = F.interpolate(img_pred, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+        with torch.cuda.amp.autocast(enabled=False):
+            # stylegan2-ada synthesis는 텐서를 직접 받음
+            img_real = stylegan_gen.synthesis(w_real, noise_mode='const')
+            img_real = F.interpolate(img_real, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+    with torch.cuda.amp.autocast(enabled=False):
+        img_pred = stylegan_gen.synthesis(w_for_image, noise_mode='const')
+        img_pred = F.interpolate(img_pred, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
     
     lpips_loss = lpips_fn(img_pred, img_real).mean()
     loss_dict['lpips'] = lpips_loss.item()
@@ -536,10 +541,12 @@ def generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader
             # 자녀 예측
             w_child_pred = inheritance_mlp(w_father, w_mother)
             
-            # 이미지 생성 (stylegan2-ada synthesis는 텐서를 직접 받음)
-            pred_img = stylegan_gen.synthesis(w_child_pred, noise_mode='const')
-            # 256x256으로 리사이즈
-            pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)
+            # 이미지 생성 (StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화)
+            with torch.cuda.amp.autocast(enabled=False):
+                # stylegan2-ada synthesis는 텐서를 직접 받음
+                pred_img = stylegan_gen.synthesis(w_child_pred, noise_mode='const')
+                # 256x256으로 리사이즈
+                pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)
             
             # [아버지, 어머니, 실제 자녀, 예측 자녀] 순서로 배치
             row = torch.cat([
@@ -1150,8 +1157,10 @@ def main():
                     _, w_father = e4e_encoder(father_img, randomize_noise=False, return_latents=True)
                     _, w_mother = e4e_encoder(mother_img, randomize_noise=False, return_latents=True)
                     w_child_pred = inheritance_mlp(w_father, w_mother)
-                    # stylegan2-ada synthesis는 텐서를 직접 받음
-                    pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const')
+                    # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
+                    with torch.cuda.amp.autocast(enabled=False):
+                        # stylegan2-ada synthesis는 텐서를 직접 받음
+                        pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const')
                     
                 print(f"  [OK] 추론 테스트 성공: 이미지 생성 완료 ({pred_img.shape})")
             else:
