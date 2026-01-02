@@ -39,8 +39,13 @@ token = getpass.getpass('GitHub Personal Access Token: ')
 # 프로젝트 폴더로 이동 확인
 %cd /content/GeneX-Proj
 
-# requirements.txt에서 모든 패키지 설치
-!pip install -r requirements.txt
+# 방법 1: PyTorch 먼저 설치 후 나머지 패키지 설치 (권장)
+!pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+!pip install -r requirements_colab.txt
+
+# 방법 2: requirements.txt 사용 (PyTorch는 별도 설치 필요)
+# !pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# !pip install -r requirements.txt
 
 # 설치 확인
 import torch
