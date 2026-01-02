@@ -56,13 +56,17 @@ from stylegan2 import legacy
 
 # --- 하이퍼파라미터 및 경로 설정 ---
 class Config:
-    # 경로 설정
-    DATASET_MAP_PATH = './data/ff_database_map.csv'
-    E4E_CHECKPOINT_PATH = './pretrained_models/e4e_ffhq_encode.pt'
-    STYLEGAN2_CHECKPOINT_PATH = './pretrained_models/ffhq.pkl'
-    OUTPUT_DIR = './checkpoints'
-    SAMPLE_DIR = './generated_samples'
-    LOG_DIR = './logs'
+    # 경로 설정 (Colab 환경 자동 감지)
+    # 프로젝트 루트 경로
+    PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+    
+    # 기본 경로 (상대 경로)
+    DATASET_MAP_PATH = os.path.join(PROJECT_ROOT, 'data', 'ff_database_map.csv')
+    E4E_CHECKPOINT_PATH = os.path.join(PROJECT_ROOT, 'pretrained_models', 'e4e_ffhq_encode.pt')
+    STYLEGAN2_CHECKPOINT_PATH = os.path.join(PROJECT_ROOT, 'pretrained_models', 'ffhq.pkl')
+    OUTPUT_DIR = os.path.join(PROJECT_ROOT, 'checkpoints')
+    SAMPLE_DIR = os.path.join(PROJECT_ROOT, 'generated_samples')
+    LOG_DIR = os.path.join(PROJECT_ROOT, 'logs')
 
     # 데이터 설정
     IMG_SIZE = 256
@@ -94,7 +98,8 @@ class Config:
         if 'A100' in gpu_name or gpu_memory >= 40:
             print("[A100 최적화 적용]")
             # A100 메모리 크기에 따라 배치 사이즈 조정
-            if gpu_memory >= 80:
+            # 80GB는 보통 79-80GB로 표시됨
+            if gpu_memory >= 70 or '80GB' in gpu_name:
                 cls.BATCH_SIZE = 32  # A100 80GB: 배치 사이즈 32
                 print(f"  - A100 80GB 감지: 배치 사이즈 32 사용")
             else:
