@@ -39,13 +39,14 @@ token = getpass.getpass('GitHub Personal Access Token: ')
 # 프로젝트 폴더로 이동 확인
 %cd /content/GeneX-Proj
 
-# 방법 1: PyTorch 먼저 설치 후 나머지 패키지 설치 (권장)
-!pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
-!pip install -r requirements_colab.txt
+# 기존 PyTorch 제거 (CPU 버전이 설치되어 있을 수 있음)
+!pip uninstall -y torch torchvision torchaudio
 
-# 방법 2: requirements.txt 사용 (PyTorch는 별도 설치 필요)
-# !pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
-# !pip install -r requirements.txt
+# PyTorch CUDA 버전 설치 (A100용)
+!pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# 나머지 패키지 설치
+!pip install -r requirements_colab.txt
 
 # 설치 확인
 import torch
@@ -61,6 +62,9 @@ print(f"✅ CUDA 사용 가능: {torch.cuda.is_available()}")
 if torch.cuda.is_available():
     print(f"✅ GPU: {torch.cuda.get_device_name(0)}")
     print(f"✅ GPU 메모리: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB")
+    print(f"✅ CUDA 버전: {torch.version.cuda}")
+else:
+    print("❌ CUDA를 사용할 수 없습니다. GPU 런타임을 확인하세요.")
 ```
 
 ### 셀 4: 데이터셋 및 모델 준비
