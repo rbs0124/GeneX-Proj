@@ -929,6 +929,20 @@ def main():
     save_config(cfg, config_save_path)
     print(f"[OK] Config saved to {config_save_path}")
     
+    # 경로 확인 및 출력
+    print(f"\n[경로 확인]")
+    print(f"프로젝트 루트: {cfg.PROJECT_ROOT}")
+    print(f"현재 작업 디렉토리: {os.getcwd()}")
+    print(f"데이터셋 맵: {cfg.DATASET_MAP_PATH}")
+    print(f"데이터셋 맵 존재: {os.path.exists(cfg.DATASET_MAP_PATH)}")
+    if not os.path.exists(cfg.DATASET_MAP_PATH):
+        print(f"⚠️ 경고: 데이터셋 맵 파일을 찾을 수 없습니다!")
+        print(f"   현재 디렉토리 파일 목록: {os.listdir('.')}")
+        if os.path.exists('data'):
+            print(f"   data 폴더 내용: {os.listdir('data')}")
+        else:
+            print(f"   data 폴더가 존재하지 않습니다!")
+    
     # GPU 환경 감지 및 자동 최적화
     print(f"\n사용 디바이스: {cfg.DEVICE}")
     if cfg.DEVICE.type == 'cuda':
