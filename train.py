@@ -147,7 +147,7 @@ class Config:
             print("  - cuDNN 벤치마킹 활성화됨")
 
     # Phase 1 설정 (MLP만 학습) - 본격 학습 모드
-    PHASE1_EPOCHS = 50  # 본격 학습: 50 epoch
+    PHASE1_EPOCHS = 40  # 본격 학습: 40 epoch
     PHASE1_LR = 1e-4
     PHASE1_SCHEDULER_PATIENCE = 5  # 본격 학습: 5 epoch까지 기다림
     PHASE1_SCHEDULER_FACTOR = 0.5
@@ -193,8 +193,9 @@ class Config:
     def get_phase1_epochs(self):
         return self.QUICK_TEST_EPOCHS if self.QUICK_TEST_MODE else self.PHASE1_EPOCHS
     
-    # 조기 종료 (Epoch 12 이후 학습 정체 패턴 고려)
-    EARLY_STOP_PATIENCE = 7  # 본격 학습: 7 epoch 개선 없으면 종료 (Epoch 12 이후 정체 고려)
+    # 조기 종료 (Progressive Training 완료 후에만 활성화)
+    EARLY_STOP_PATIENCE = 10  # 본격 학습: 10 epoch 개선 없으면 종료
+    MIN_EPOCHS_BEFORE_EARLY_STOP = 40  # 최소 epoch 보장 (40 epoch까지는 무조건 학습)
     
     # 체크포인트 재개 (Resume)
     RESUME_FROM = 'auto'  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
@@ -883,10 +884,19 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
         if epoch % sample_every == 0:
             generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader, epoch, cfg.NUM_SAMPLES)
         
-        # 조기 종료
-        if patience_counter >= cfg.EARLY_STOP_PATIENCE:
-            print(f"\n조기 종료: {cfg.EARLY_STOP_PATIENCE} epoch 동안 개선 없음")
+        # 조기 종료 (Progressive Training 완료 후에만 활성화)
+        # Progressive Training 중에는 손실 함수 균형이 바뀌므로 조기 종료 비활성화
+        min_epochs = cfg.MIN_EPOCHS_BEFORE_EARLY_STOP
+        if cfg.USE_PROGRESSIVE_TRAINING:
+            # Progressive Training이 완료된 후에만 조기 종료 활성화
+            min_epochs = max(min_epochs, cfg.IDENTITY_MAX_EPOCH + 5)  # 최소 IDENTITY_MAX_EPOCH + 5 epoch 보장
+        
+        if epoch >= min_epochs and patience_counter >= cfg.EARLY_STOP_PATIENCE:
+            print(f"\n조기 종료: {cfg.EARLY_STOP_PATIENCE} epoch 동안 개선 없음 (Epoch {epoch}에서 종료)")
             break
+        elif epoch < min_epochs and patience_counter >= cfg.EARLY_STOP_PATIENCE:
+            print(f"\n[조기 종료 대기] Progressive Training 완료 대기 중... (최소 Epoch {min_epochs}까지 학습 계속)")
+            patience_counter = cfg.EARLY_STOP_PATIENCE - 1  # 카운터 리셋하여 계속 학습
     
     # 학습 기록 저장 (logger에서 자동 저장되지만, 최종 확인을 위해 다시 저장)
     logger.save_history()
