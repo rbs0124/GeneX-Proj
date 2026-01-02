@@ -93,7 +93,13 @@ class Config:
         # A100 감지 (Colab Pro+)
         if 'A100' in gpu_name or gpu_memory >= 40:
             print("[A100 최적화 적용]")
-            cls.BATCH_SIZE = 16  # A100: 40GB VRAM
+            # A100 메모리 크기에 따라 배치 사이즈 조정
+            if gpu_memory >= 80:
+                cls.BATCH_SIZE = 32  # A100 80GB: 배치 사이즈 32
+                print(f"  - A100 80GB 감지: 배치 사이즈 32 사용")
+            else:
+                cls.BATCH_SIZE = 16  # A100 40GB: 배치 사이즈 16
+                print(f"  - A100 40GB 감지: 배치 사이즈 16 사용")
             cls.NUM_WORKERS = 8  # A100: 더 많은 워커 사용 가능
             cls.USE_MIXED_PRECISION = True  # FP16/BF16 활성화
             cls.USE_TF32 = True  # TF32 활성화
