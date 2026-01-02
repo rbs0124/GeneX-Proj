@@ -1037,14 +1037,6 @@ def main():
         train_loader, 
         val_loader,
         scaler=scaler
-    ) 
-        e4e_encoder, 
-        inheritance_mlp, 
-        stylegan_generator, 
-        lpips_loss_fn, 
-        id_loss_fn, 
-        train_loader, 
-        val_loader
     )
     
     # 원래 epoch 수 복원
