@@ -80,15 +80,23 @@ drive.mount('/content/drive')
 ### 셀 3: 의존성 설치
 
 ```python
-# 필수 패키지 설치
-!pip install lpips
-!pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
-!pip install tqdm pandas pillow
+# 프로젝트 폴더로 이동
+%cd /content/GeneX-Proj
+
+# requirements.txt에서 모든 패키지 설치
+!pip install -r requirements.txt
+
+# 또는 개별 설치 (requirements.txt가 없을 경우)
+# !pip install lpips==0.1.4
+# !pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# !pip install tqdm pandas pillow numpy scipy matplotlib
 
 # 설치 확인
 import torch
+import lpips
 print(f"PyTorch 버전: {torch.__version__}")
 print(f"CUDA 사용 가능: {torch.cuda.is_available()}")
+print(f"LPIPS 설치 확인: {lpips.__version__}")
 if torch.cuda.is_available():
     print(f"GPU: {torch.cuda.get_device_name(0)}")
     print(f"GPU 메모리: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB")
