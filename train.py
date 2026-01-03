@@ -147,7 +147,7 @@ class Config:
             print("  - cuDNN 벤치마킹 활성화됨")
 
     # Phase 1 설정 (MLP만 학습) - 본격 학습 모드
-    PHASE1_EPOCHS = 40  # 본격 학습: 40 epoch
+    PHASE1_EPOCHS = 50  # 본격 학습: 50 epoch
     PHASE1_LR = 1e-4
     PHASE1_SCHEDULER_PATIENCE = 5  # 본격 학습: 5 epoch까지 기다림
     PHASE1_SCHEDULER_FACTOR = 0.5

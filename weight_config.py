@@ -15,7 +15,8 @@ W_LPIPS = 1.0
 
 # Identity 손실 가중치 (얼굴 유사도)
 # 값이 클수록 부모와의 얼굴 유사도가 향상
-W_IDENTITY = 0.3
+# 5.0은 매우 높은 값입니다 - 부모와의 유사도를 극대화하지만 이미지 품질이 떨어질 수 있습니다
+W_IDENTITY = 5.0
 
 # ============================================
 # 단계적 학습 설정
@@ -25,10 +26,12 @@ W_IDENTITY = 0.3
 USE_PROGRESSIVE_TRAINING = True
 
 # Identity Loss 시작 epoch (이 epoch 이후부터 Identity Loss 적용)
-IDENTITY_START_EPOCH = 10
+# 부모와 비슷하지 않으면 더 일찍 시작하세요 (5 또는 7)
+IDENTITY_START_EPOCH = 5
 
 # Identity Loss 최대값 도달 epoch (이 epoch에서 최대 가중치 도달)
-IDENTITY_MAX_EPOCH = 25
+# 더 빠르게 최대값에 도달하려면 이 값을 낮추세요 (20 또는 15)
+IDENTITY_MAX_EPOCH = 20
 
 # ============================================
 # 가중치 조합 프리셋 (참고용)
