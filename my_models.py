@@ -192,7 +192,17 @@ class InheritanceMLP(nn.Module):
             for _ in range(num_layers)
         ])
         
-        # 7. 학습 가능한 부모 가중치 (레이어별)
+        # 7. 동적 레이어 가중치 예측기 (부모 조합에 따라 가중치 예측)
+        self.layer_weight_predictor = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.LayerNorm(hidden_dim // 2),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 2, num_layers),
+            nn.Sigmoid()  # [0, 1] 범위로 제한
+        )
+        
+        # 8. 학습 가능한 부모 가중치 (레이어별) - 기본값 (fallback)
         self.layer_parent_weights = nn.Parameter(torch.ones(num_layers) * 0.5)
         
         # 가중치 초기화
@@ -220,11 +230,14 @@ class InheritanceMLP(nn.Module):
             nn.init.ones_(m.weight)
             nn.init.zeros_(m.bias)
     
-    def forward(self, w_father, w_mother):
+    def forward(self, w_father, w_mother, use_dynamic_weights=True, use_style_mixing=False, style_mixing_prob=0.0):
         """
         Args:
             w_father: [batch, 18, 512] 아버지 W+ 벡터
             w_mother: [batch, 18, 512] 어머니 W+ 벡터
+            use_dynamic_weights: 동적 가중치 사용 여부 (기본: True)
+            use_style_mixing: Style Mixing 사용 여부 (기본: False)
+            style_mixing_prob: Style Mixing 확률 (0.0~1.0)
         Returns:
             예측된 자녀 W+ 벡터 [batch, 18, 512]
         """
@@ -251,15 +264,23 @@ class InheritanceMLP(nn.Module):
         # Step 4: 글로벌 융합
         global_feat = self.global_fusion(fused_feat)  # [batch, hidden_dim]
         
-        # Step 5: 레이어별 디코딩
+        # Step 5: 동적 레이어 가중치 예측 (부모 조합에 따라)
+        if use_dynamic_weights:
+            # [batch, num_layers] - 각 레이어별 아버지 기여도
+            layer_weights = self.layer_weight_predictor(global_feat)  # [batch, num_layers]
+        else:
+            # 고정 가중치 사용 (fallback)
+            layer_weights = torch.sigmoid(self.layer_parent_weights).unsqueeze(0).expand(batch_size, -1)
+        
+        # Step 6: 레이어별 디코딩
         layer_outputs = []
         for i in range(self.num_layers):
             # 글로벌 특징을 각 레이어의 잠재벡터로 변환
             layer_latent = self.layer_decoders[i](global_feat)  # [batch, latent_dim]
             
             # 부모의 해당 레이어 정보와 결합 (residual)
-            # 학습 가능한 가중치 사용 (DNA-Net 스타일)
-            w_f = torch.sigmoid(self.layer_parent_weights[i])  # 아버지 기여도 [0, 1]
+            # 동적 가중치 사용: 부모 조합에 따라 자동 조절
+            w_f = layer_weights[:, i].unsqueeze(-1)  # [batch, 1] - 아버지 기여도
             w_m = 1 - w_f  # 어머니 기여도
             parent_layer = w_f * w_father[:, i, :] + w_m * w_mother[:, i, :]
             layer_latent = layer_latent + parent_layer
@@ -271,7 +292,24 @@ class InheritanceMLP(nn.Module):
         # [batch, num_layers, latent_dim]로 스택
         w_child_base = torch.stack(layer_outputs, dim=1)
         
+        # Step 7: Style Mixing 적용 (옵션)
+        if use_style_mixing and torch.rand(1).item() < style_mixing_prob:
+            # 반대 조합도 생성
+            w_child_reverse = self._forward_reverse(w_mother, w_father, use_dynamic_weights)
+            # 랜덤한 레이어에서 자름
+            cutoff = torch.randint(1, self.num_layers, (1,)).item()
+            # 앞부분은 원래, 뒷부분은 반대 조합
+            w_child_base = torch.cat([
+                w_child_base[:, :cutoff, :],
+                w_child_reverse[:, cutoff:, :]
+            ], dim=1)
+        
         return w_child_base
+    
+    def _forward_reverse(self, w_father, w_mother, use_dynamic_weights=True):
+        """반대 조합 생성 (Style Mixing용)"""
+        return self.forward(w_father, w_mother, use_dynamic_weights=use_dynamic_weights, 
+                           use_style_mixing=False, style_mixing_prob=0.0)
 
 
 # ============================================

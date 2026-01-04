@@ -53,6 +53,9 @@ from models.psp import pSp  # e4e 경로가 추가되어서 직접 import 가능
 from criteria.id_loss import IDLoss  # e4e 경로가 추가되어서 직접 import 가능
 from stylegan2 import legacy
 
+# --- 설정 파일 임포트 ---
+import weight_config as wc  # 모든 설정 옵션을 weight_config.py에서 로드
+
 
 # --- 하이퍼파라미터 및 경로 설정 ---
 class Config:
@@ -68,20 +71,13 @@ class Config:
     SAMPLE_DIR = os.path.join(PROJECT_ROOT, 'generated_samples')
     LOG_DIR = os.path.join(PROJECT_ROOT, 'logs')
 
-    # 데이터 설정
-    IMG_SIZE = 256
-    # 배치 사이즈: GPU 환경에 따라 자동 조정
-    BATCH_SIZE = 4  # 기본값 (8GB GPU)
-    VAL_SPLIT = 0.1  # 검증 데이터 비율
-    NUM_WORKERS = 2  # 기본값
+    # 데이터 설정 (weight_config.py에서 로드됨)
+    # IMG_SIZE, BATCH_SIZE, VAL_SPLIT, NUM_WORKERS는 위에서 weight_config에서 로드됨
     
     # 디바이스 설정
     DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     
-    # A100 GPU 최적화 설정
-    USE_MIXED_PRECISION = False  # Mixed Precision Training (FP16/BF16)
-    USE_TF32 = True  # TensorFloat-32 (A100 최적화)
-    USE_CUDNN_BENCHMARK = True  # cuDNN 벤치마킹 (성능 향상)
+    # GPU 최적화 설정은 weight_config.py에서 로드됨 (아래 detect_gpu_and_optimize에서 자동 조정)
     
     @classmethod
     def detect_gpu_and_optimize(cls):
@@ -146,42 +142,77 @@ class Config:
             torch.backends.cudnn.benchmark = True
             print("  - cuDNN 벤치마킹 활성화됨")
 
-    # Phase 1 설정 (MLP만 학습) - 본격 학습 모드
-    PHASE1_EPOCHS = 50  # 본격 학습: 50 epoch
-    PHASE1_LR = 1e-4
-    PHASE1_SCHEDULER_PATIENCE = 5  # 본격 학습: 5 epoch까지 기다림
-    PHASE1_SCHEDULER_FACTOR = 0.5
-
-    # Phase 2 설정 (전체 미세조정)
+    # ============================================
+    # weight_config.py에서 모든 설정 로드
+    # ============================================
+    # 손실 가중치
+    W_LATENT = wc.W_LATENT
+    W_LPIPS = wc.W_LPIPS
+    W_IDENTITY = wc.W_IDENTITY
+    W_TRIPLET = wc.W_TRIPLET
+    
+    # 단계적 학습 설정
+    USE_PROGRESSIVE_TRAINING = wc.USE_PROGRESSIVE_TRAINING
+    IDENTITY_START_EPOCH = wc.IDENTITY_START_EPOCH
+    IDENTITY_MAX_EPOCH = wc.IDENTITY_MAX_EPOCH
+    TRIPLET_START_EPOCH = wc.TRIPLET_START_EPOCH
+    TRIPLET_MARGIN = wc.TRIPLET_MARGIN
+    
+    # 학습 하이퍼파라미터
+    PHASE1_EPOCHS = wc.PHASE1_EPOCHS
+    PHASE1_LR = wc.PHASE1_LR
+    PHASE1_SCHEDULER_PATIENCE = wc.PHASE1_SCHEDULER_PATIENCE
+    PHASE1_SCHEDULER_FACTOR = wc.PHASE1_SCHEDULER_FACTOR
+    GRAD_CLIP = wc.GRAD_CLIP
+    SEED = wc.SEED
+    
+    # Phase 2 설정 (전체 미세조정) - 추후 구현 예정
     PHASE2_EPOCHS = 100
     PHASE2_LR_MLP = 1e-5
     PHASE2_LR_ENCODER = 2e-7
     
-    # 손실 가중치 (검증 완료: baseline 조합 - 최적 성능)
-    W_LATENT = 3.0      # W+ 공간 MSE 손실 (얼굴 구조 학습)
-    W_LPIPS = 1.0       # LPIPS 지각 손실 (이미지 품질)
-    W_IDENTITY = 0.3    # Identity 손실 (얼굴 유사도) - 증가: 부모 특징 학습 강화
+    # 데이터 및 배치 설정
+    IMG_SIZE = wc.IMG_SIZE
+    BATCH_SIZE = wc.BATCH_SIZE  # GPU 자동 감지 시 덮어씌워짐
+    VAL_SPLIT = wc.VAL_SPLIT
+    NUM_WORKERS = wc.NUM_WORKERS  # GPU 자동 감지 시 덮어씌워짐
     
-    # 단계적 학습 설정
-    USE_PROGRESSIVE_TRAINING = True  # 단계적 학습 사용 여부
-    IDENTITY_START_EPOCH = 10        # Identity Loss 시작 epoch (10 epoch 이후)
-    IDENTITY_MAX_EPOCH = 25          # Identity Loss 최대값 도달 epoch (25 epoch에서 최대값)
-    # Epoch 1-10 (형태 학습) + Epoch 11-25 (점진적 유사도 학습) + Epoch 26-50 (최대값 유지)
+    # 빠른 테스트 모드
+    QUICK_TEST_MODE = wc.QUICK_TEST_MODE
+    QUICK_TEST_MAX_SAMPLES = wc.QUICK_TEST_MAX_SAMPLES
+    QUICK_TEST_EPOCHS = wc.QUICK_TEST_EPOCHS
     
-    # 학습 안정화
-    GRAD_CLIP = 1.0     # Gradient clipping
-    SEED = 42           # 재현성을 위한 시드
+    # 검증 및 저장 설정
+    VAL_EVERY = wc.VAL_EVERY
+    SAVE_EVERY = wc.SAVE_EVERY
+    SAMPLE_EVERY = wc.SAMPLE_EVERY
+    NUM_SAMPLES = wc.NUM_SAMPLES
     
-    # 빠른 테스트 모드 (품질 확인용)
-    QUICK_TEST_MODE = False  # True: 빠른 테스트, False: 본격 학습 (검증 완료된 가중치로 본격 학습)
-    QUICK_TEST_MAX_SAMPLES = 1000  # 빠른 테스트 시 사용할 최대 샘플 수
-    QUICK_TEST_EPOCHS = 10  # 빠른 테스트 시 epoch 수
+    # 이미지 생성 설정
+    TRUNCATION_PSI = wc.TRUNCATION_PSI
     
-    # 검증 및 저장 - 본격 학습 모드
-    VAL_EVERY = 1       # 본격 학습: 매 epoch마다 검증
-    SAVE_EVERY = 5      # 본격 학습: 5 epoch마다 체크포인트 저장
-    SAMPLE_EVERY = 1    # 본격 학습: 매 epoch마다 샘플 이미지 생성
-    NUM_SAMPLES = 4     # 본격 학습: 샘플 4개 생성
+    # 다양성 설정
+    USE_TRAINING_NOISE = wc.USE_TRAINING_NOISE
+    TRAINING_NOISE_SCALE = wc.TRAINING_NOISE_SCALE
+    USE_LAYER_WISE_NOISE = wc.USE_LAYER_WISE_NOISE
+    LAYER_NOISE_SCALE_MIN = wc.LAYER_NOISE_SCALE_MIN
+    LAYER_NOISE_SCALE_MAX = wc.LAYER_NOISE_SCALE_MAX
+    USE_RANDOM_NOISE_MODE = wc.USE_RANDOM_NOISE_MODE
+    
+    # Training Style Mixing 설정
+    USE_TRAINING_STYLE_MIXING = wc.USE_TRAINING_STYLE_MIXING
+    TRAINING_STYLE_MIXING_PROB = wc.TRAINING_STYLE_MIXING_PROB
+    
+    # 동적 가중치 설정
+    USE_DYNAMIC_WEIGHTS = wc.USE_DYNAMIC_WEIGHTS
+    
+    # Triplet Loss 설정
+    USE_TRIPLET_LOSS = wc.USE_TRIPLET_LOSS
+    
+    # GPU 최적화 설정 (자동 감지 시 덮어씌워짐)
+    USE_MIXED_PRECISION = wc.USE_MIXED_PRECISION
+    USE_TF32 = wc.USE_TF32
+    USE_CUDNN_BENCHMARK = wc.USE_CUDNN_BENCHMARK
     
     # 빠른 테스트 모드 설정 (QUICK_TEST_MODE가 True일 때 적용)
     def get_val_every(self):
@@ -197,11 +228,8 @@ class Config:
     EARLY_STOP_PATIENCE = 10  # 본격 학습: 10 epoch 개선 없으면 종료
     MIN_EPOCHS_BEFORE_EARLY_STOP = 40  # 최소 epoch 보장 (40 epoch까지는 무조건 학습)
     
-    # 체크포인트 재개 (Resume)
-    RESUME_FROM = 'auto'  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
-    # 예시: RESUME_FROM = './checkpoints/best_mlp_phase1.pt'
-    # 예시: RESUME_FROM = './checkpoints/mlp_phase1_epoch_10.pt'
-    # 예시: RESUME_FROM = 'auto'  # 자동으로 최신 체크포인트 찾기 (best 우선, 없으면 최신 epoch)
+    # 체크포인트 재개 (Resume) - weight_config.py에서 로드됨
+    RESUME_FROM = wc.RESUME_FROM
     
     # MLP 설정
     MLP_HIDDEN_DIM = 512
@@ -343,13 +371,28 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     
     # 3. 생성된 이미지와 실제 이미지 비교 (선택적, 계산량 많음)
     with torch.no_grad():
+        # 평균 latent 계산 (truncation을 위한 기준점)
+        mean_latent = (w_pred.mean(dim=0, keepdim=True) + w_real.mean(dim=0, keepdim=True)) / 2
+        
+        # Truncation 적용 (이미지 품질 개선)
+        truncation_psi = 0.8
+        w_pred_truncated = mean_latent + truncation_psi * (w_pred - mean_latent)
+        w_pred_truncated = w_pred_truncated.clamp(-2.0, 2.0)
+        
         # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
         with torch.cuda.amp.autocast(enabled=False):
             # stylegan2-ada synthesis는 텐서를 직접 받음
-            pred_img = stylegan_gen.synthesis(w_pred, noise_mode='const')
-            pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+            # 다양성을 위해 'random' 사용 (메트릭 계산이므로 다양성 확인용)
+            pred_img = stylegan_gen.synthesis(w_pred_truncated, noise_mode='random')
+            # 이미지 정규화 및 후처리
+            pred_img = (pred_img + 1) / 2
+            pred_img = pred_img.clamp(0, 1)
+            pred_img = F.interpolate(pred_img, size=(256, 256), mode='bicubic', align_corners=False)
+            
             real_img = stylegan_gen.synthesis(w_real, noise_mode='const')
-            real_img = F.interpolate(real_img, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+            real_img = (real_img + 1) / 2
+            real_img = real_img.clamp(0, 1)
+            real_img = F.interpolate(real_img, size=(256, 256), mode='bicubic', align_corners=False)
         
         # 이미지 공간 코사인 유사도
         pred_img_flat = pred_img.view(pred_img.size(0), -1)
@@ -364,7 +407,7 @@ def compute_metrics(w_pred, w_real, stylegan_gen):
     return metrics
 
 
-def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, father_img=None, current_epoch=0):
+def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, father_img=None, mother_img=None, current_epoch=0):
     """
     통합 손실 함수 계산
     
@@ -375,7 +418,8 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, fath
         stylegan_gen: StyleGAN2 생성기
         lpips_fn: LPIPS 손실 함수
         id_loss_fn: Identity 손실 함수 (None 가능)
-        father_img: 아버지 이미지 (Identity loss 계산용, None 가능)
+        father_img: 아버지 이미지 (Identity loss 및 Triplet loss 계산용, None 가능)
+        mother_img: 어머니 이미지 (Triplet loss 계산용, None 가능)
         current_epoch: 현재 epoch (단계적 학습용)
     
     Returns:
@@ -383,21 +427,59 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, fath
     """
     loss_dict = {}
     
+    # Training Style Mixing은 모델 forward에서 처리됨 (모델 호출 시 use_style_mixing=True로 설정)
+    
     # Latent MSE Loss (결정론적 출력)
     latent_loss = nn.functional.mse_loss(w_pred, w_real)
     loss_dict['latent'] = latent_loss.item()
-    w_for_image = w_pred
+    
+    # 학습 중 다양성 확보: 노이즈 추가 (training mode에서만)
+    if cfg.USE_TRAINING_NOISE and current_epoch > 0:  # current_epoch > 0이면 학습 중
+        if cfg.USE_LAYER_WISE_NOISE:
+            # 레이어별로 다른 노이즈 스케일 적용
+            # 저해상도 레이어(0-5): 큰 노이즈 (구조 변화)
+            # 고해상도 레이어(12-17): 작은 노이즈 (세부사항 변화)
+            layer_noise_scales = torch.linspace(
+                cfg.LAYER_NOISE_SCALE_MAX,  # 레이어 0: 큰 노이즈
+                cfg.LAYER_NOISE_SCALE_MIN,  # 레이어 17: 작은 노이즈
+                18
+            ).to(w_pred.device).view(1, 18, 1)  # [1, 18, 1] 형태로 확장
+            
+            noise = torch.randn_like(w_pred)
+            noise = noise * layer_noise_scales  # 레이어별로 스케일 적용
+            w_pred = w_pred + noise
+        else:
+            # 기존 방식: 모든 레이어에 동일한 노이즈
+            noise = torch.randn_like(w_pred) * cfg.TRAINING_NOISE_SCALE
+            w_pred = w_pred + noise
+    
+    # 평균 latent 계산 (truncation을 위한 기준점)
+    mean_latent = (w_pred.mean(dim=0, keepdim=True) + w_real.mean(dim=0, keepdim=True)) / 2
+    
+    # Truncation 적용 (이미지 품질 개선)
+    truncation_psi = cfg.TRUNCATION_PSI
+    w_pred_truncated = mean_latent + truncation_psi * (w_pred - mean_latent)
+    w_pred_truncated = w_pred_truncated.clamp(-2.0, 2.0)
     
     # 3. LPIPS Loss (이미지 공간)
     # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
+    # noise_mode 설정: 다양성을 위해 'random' 사용 가능 (안정성을 위해 'const' 권장)
+    noise_mode = 'random' if cfg.USE_RANDOM_NOISE_MODE else 'const'
+    
     with torch.no_grad():
         with torch.cuda.amp.autocast(enabled=False):
             # stylegan2-ada synthesis는 텐서를 직접 받음
-            img_real = stylegan_gen.synthesis(w_real, noise_mode='const')
-            img_real = F.interpolate(img_real, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+            img_real = stylegan_gen.synthesis(w_real, noise_mode='const')  # 실제 이미지는 const 유지
+            # 이미지 정규화 및 후처리
+            img_real = (img_real + 1) / 2
+            img_real = img_real.clamp(0, 1)
+            img_real = F.interpolate(img_real, size=(256, 256), mode='bicubic', align_corners=False)
     with torch.cuda.amp.autocast(enabled=False):
-        img_pred = stylegan_gen.synthesis(w_for_image, noise_mode='const')
-        img_pred = F.interpolate(img_pred, size=(256, 256), mode='bilinear', align_corners=False)  # 256x256으로 리사이즈
+        img_pred = stylegan_gen.synthesis(w_pred_truncated, noise_mode=noise_mode)
+        # 이미지 정규화 및 후처리
+        img_pred = (img_pred + 1) / 2
+        img_pred = img_pred.clamp(0, 1)
+        img_pred = F.interpolate(img_pred, size=(256, 256), mode='bicubic', align_corners=False)
     
     lpips_loss = lpips_fn(img_pred, img_real).mean()
     loss_dict['lpips'] = lpips_loss.item()
@@ -436,6 +518,41 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, fath
     else:
         loss_dict['identity'] = 0.0
     
+    # 5. Triplet Loss (부모-자녀 관계 학습) - 부모 특징 반영 강화
+    triplet_loss = 0.0
+    triplet_weight = 0.0
+    
+    if cfg.USE_TRIPLET_LOSS and id_loss_fn is not None and father_img is not None and mother_img is not None:
+        # Triplet Loss 시작 epoch 확인
+        if current_epoch >= cfg.TRIPLET_START_EPOCH:
+            # ArcFace feature 추출 (Identity Loss와 동일한 방식)
+            # id_loss_fn의 extract_feats 메서드 사용
+            father_feat = id_loss_fn.extract_feats(father_img)
+            mother_feat = id_loss_fn.extract_feats(mother_img)
+            child_pred_feat = id_loss_fn.extract_feats(img_pred)
+            
+            # Feature 정규화 (cosine similarity를 위해)
+            father_feat = F.normalize(father_feat, p=2, dim=1)
+            mother_feat = F.normalize(mother_feat, p=2, dim=1)
+            child_pred_feat = F.normalize(child_pred_feat, p=2, dim=1)
+            
+            # 거리 계산 (1 - cosine similarity)
+            dist_father_child = 1 - F.cosine_similarity(father_feat, child_pred_feat, dim=1)
+            dist_mother_child = 1 - F.cosine_similarity(mother_feat, child_pred_feat, dim=1)
+            dist_father_mother = 1 - F.cosine_similarity(father_feat, mother_feat, dim=1)
+            
+            # Triplet Loss: 자녀가 부모들보다 서로 더 가까워야 함
+            # dist(father, child) + dist(mother, child) < dist(father, mother) + margin
+            triplet_loss = F.relu(dist_father_child + dist_mother_child - dist_father_mother + cfg.TRIPLET_MARGIN)
+            triplet_loss = triplet_loss.mean()
+            
+            loss_dict['triplet'] = triplet_loss.item()
+            triplet_weight = cfg.W_TRIPLET
+        else:
+            loss_dict['triplet'] = 0.0
+    else:
+        loss_dict['triplet'] = 0.0
+    
     # 손실 정규화: 각 손실의 스케일 고려
     # Latent Loss는 보통 0.1~1.0, LPIPS는 0.1~0.8, Identity는 0.2~2.0
     # 따라서 각 손실을 대략 비슷한 스케일로 맞추기 위해 추가 정규화는 선택적
@@ -443,7 +560,8 @@ def compute_losses(cfg, w_pred, w_real, stylegan_gen, lpips_fn, id_loss_fn, fath
     # 총 손실 계산
     total_loss = (cfg.W_LATENT * latent_loss + 
                   cfg.W_LPIPS * lpips_loss +
-                  identity_weight * identity_loss)
+                  identity_weight * identity_loss +
+                  triplet_weight * triplet_loss)
     
     loss_dict['total'] = total_loss.item()
     
@@ -481,10 +599,10 @@ def validate(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_loss_
             _, w_child_real = e4e_encoder(child_img, randomize_noise=False, return_latents=True)
             
             # 예측
-            w_pred = inheritance_mlp(w_father, w_mother)
+            w_pred = inheritance_mlp(w_father, w_mother, use_dynamic_weights=cfg.USE_DYNAMIC_WEIGHTS)
             
-            # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 current_epoch 전달)
-            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, current_epoch)
+            # 손실 계산 (Identity Loss와 Triplet Loss를 위해 father_img, mother_img 전달, 단계적 학습을 위해 current_epoch 전달)
+            _, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, mother_img, current_epoch)
             
             for key in total_losses.keys():
                 total_losses[key] += loss_dict.get(key, 0)
@@ -542,12 +660,29 @@ def generate_samples(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, val_loader
             # 자녀 예측
             w_child_pred = inheritance_mlp(w_father, w_mother)
             
+            # 샘플 이미지 생성 시 다양성을 위해 작은 노이즈 추가
+            if cfg.USE_TRAINING_NOISE:
+                noise = torch.randn_like(w_child_pred) * cfg.TRAINING_NOISE_SCALE * 2  # 샘플은 더 큰 다양성
+                w_child_pred = w_child_pred + noise
+            
+            # 평균 latent 계산 (truncation을 위한 기준점)
+            mean_latent = (w_father.mean(dim=0, keepdim=True) + w_mother.mean(dim=0, keepdim=True)) / 2
+            
+            # Truncation 적용 (이미지 품질 개선)
+            truncation_psi = cfg.TRUNCATION_PSI
+            w_child_truncated = mean_latent + truncation_psi * (w_child_pred - mean_latent)
+            w_child_truncated = w_child_truncated.clamp(-2.0, 2.0)
+            
             # 이미지 생성 (StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화)
             with torch.cuda.amp.autocast(enabled=False):
                 # stylegan2-ada synthesis는 텐서를 직접 받음
-                pred_img = stylegan_gen.synthesis(w_child_pred, noise_mode='const')
-                # 256x256으로 리사이즈
-                pred_img = F.interpolate(pred_img, size=(256, 256), mode='bilinear', align_corners=False)
+                # 샘플 이미지는 다양성을 위해 'random' 사용
+                pred_img = stylegan_gen.synthesis(w_child_truncated, noise_mode='random')
+                # 이미지 정규화 및 후처리
+                pred_img = (pred_img + 1) / 2
+                pred_img = pred_img.clamp(0, 1)
+                # 256x256으로 리사이즈 (bicubic 사용)
+                pred_img = F.interpolate(pred_img, size=(256, 256), mode='bicubic', align_corners=False)
             
             # [아버지, 어머니, 실제 자녀, 예측 자녀] 순서로 배치
             row = torch.cat([
@@ -723,11 +858,16 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             # Mixed Precision Training 적용
             if cfg.USE_MIXED_PRECISION and scaler is not None:
                 with torch.cuda.amp.autocast():
-                    # 자녀 W+ 예측
-                    w_pred = inheritance_mlp(w_father, w_mother)
+                    # 자녀 W+ 예측 (Training Style Mixing 포함)
+                    w_pred = inheritance_mlp(
+                        w_father, w_mother,
+                        use_dynamic_weights=cfg.USE_DYNAMIC_WEIGHTS,
+                        use_style_mixing=cfg.USE_TRAINING_STYLE_MIXING,
+                        style_mixing_prob=cfg.TRAINING_STYLE_MIXING_PROB if cfg.USE_TRAINING_STYLE_MIXING else 0.0
+                    )
                     
-                    # 손실 계산 (Identity Loss를 위해 father_img 전달, 단계적 학습을 위해 epoch 전달)
-                    loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
+                    # 손실 계산 (Identity Loss와 Triplet Loss를 위해 father_img, mother_img 전달, 단계적 학습을 위해 epoch 전달)
+                    loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, mother_img, epoch)
                 
                 # 역전파 (Mixed Precision)
                 scaler.scale(loss).backward()
@@ -741,11 +881,16 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                 scaler.update()
             else:
                 # 일반 학습 (FP32)
-                # 자녀 W+ 예측
-                w_pred = inheritance_mlp(w_father, w_mother)
+                # 자녀 W+ 예측 (Training Style Mixing 포함)
+                w_pred = inheritance_mlp(
+                    w_father, w_mother,
+                    use_dynamic_weights=cfg.USE_DYNAMIC_WEIGHTS,
+                    use_style_mixing=cfg.USE_TRAINING_STYLE_MIXING,
+                    style_mixing_prob=cfg.TRAINING_STYLE_MIXING_PROB if cfg.USE_TRAINING_STYLE_MIXING else 0.0
+                )
                 
-                # 손실 계산
-                loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, epoch)
+                # 손실 계산 (Identity Loss와 Triplet Loss를 위해 father_img, mother_img 전달)
+                loss, loss_dict = compute_losses(cfg, w_pred, w_child_real, stylegan_gen, lpips_fn, id_loss_fn, father_img, mother_img, epoch)
                 
                 # 역전파
                 loss.backward()
@@ -786,7 +931,8 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
                     'loss': f"{loss_dict['total']:.4f}",
                     'latent': f"{loss_dict.get('latent', 0):.4f}",
                     'lpips': f"{loss_dict.get('lpips', 0):.4f}",
-                    'identity': f"{loss_dict.get('identity', 0):.4f}{identity_weight_info}"
+                    'identity': f"{loss_dict.get('identity', 0):.4f}{identity_weight_info}",
+                    'triplet': f"{loss_dict.get('triplet', 0):.4f}"
                 })
                 # 최신 상태 한 줄 로깅
                 logger.write_live_metrics(epoch, num_batches, len(train_loader), loss_dict)
@@ -803,6 +949,8 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
         print(f"   - Latent MSE: {avg_train_loss['latent']:.6f}")
         print(f"   - LPIPS Loss: {avg_train_loss.get('lpips', 0):.6f}")
         print(f"   - Identity Loss: {avg_train_loss.get('identity', 0):.6f}")
+        if cfg.USE_TRIPLET_LOSS and epoch >= cfg.TRIPLET_START_EPOCH:
+            print(f"   - Triplet Loss: {avg_train_loss.get('triplet', 0):.6f} (부모 특징 반영)")
         
         # 검증
         val_every = cfg.get_val_every()
@@ -812,6 +960,8 @@ def train_phase1(cfg, e4e_encoder, inheritance_mlp, stylegan_gen, lpips_fn, id_l
             
             print(f"Train Loss: {avg_train_loss['total']:.4f} | Val Loss: {avg_val_loss['total']:.4f}")
             print(f"  - Latent: {avg_val_loss['latent']:.4f} | LPIPS: {avg_val_loss['lpips']:.4f}")
+            if cfg.USE_TRIPLET_LOSS and epoch >= cfg.TRIPLET_START_EPOCH:
+                print(f"  - Triplet: {avg_val_loss.get('triplet', 0):.4f} (부모 특징 반영)")
             
             # 단계적 학습 정보 출력 및 Identity 가중치 계산
             current_identity_weight = 0.0
@@ -981,6 +1131,8 @@ def main():
     
     if use_identity:
         print(f"[OK] Identity Loss 활성화됨 (가중치: {cfg.W_IDENTITY})")
+        if cfg.USE_TRIPLET_LOSS:
+            print(f"[OK] Triplet Loss 활성화됨 (가중치: {cfg.W_TRIPLET}, 시작 epoch: {cfg.TRIPLET_START_EPOCH}, margin: {cfg.TRIPLET_MARGIN})")
     else:
         print(f"[WARN]  Identity Loss 비활성화됨")
     
@@ -1167,10 +1319,22 @@ def main():
                     _, w_father = e4e_encoder(father_img, randomize_noise=False, return_latents=True)
                     _, w_mother = e4e_encoder(mother_img, randomize_noise=False, return_latents=True)
                     w_child_pred = inheritance_mlp(w_father, w_mother)
+                    
+                    # 평균 latent 계산 (truncation을 위한 기준점)
+                    mean_latent = (w_father.mean(dim=0, keepdim=True) + w_mother.mean(dim=0, keepdim=True)) / 2
+                    
+                    # Truncation 적용 (이미지 품질 개선)
+                    truncation_psi = cfg.TRUNCATION_PSI
+                    w_child_truncated = mean_latent + truncation_psi * (w_child_pred - mean_latent)
+                    w_child_truncated = w_child_truncated.clamp(-2.0, 2.0)
+                    
                     # StyleGAN2 synthesis는 FP32를 요구하므로 Mixed Precision 비활성화
                     with torch.cuda.amp.autocast(enabled=False):
                         # stylegan2-ada synthesis는 텐서를 직접 받음
-                        pred_img = stylegan_generator.synthesis(w_child_pred, noise_mode='const')
+                        pred_img = stylegan_generator.synthesis(w_child_truncated, noise_mode='const')
+                        # 이미지 정규화
+                        pred_img = (pred_img + 1) / 2
+                        pred_img = pred_img.clamp(0, 1)
                     
                 print(f"  [OK] 추론 테스트 성공: 이미지 생성 완료 ({pred_img.shape})")
             else:

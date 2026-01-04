@@ -13,3 +13,5 @@ pip install -r requirements_colab.txt
 echo "✅ 설치 완료!"
 python -c "import torch; import lpips; print(f'✅ PyTorch: {torch.__version__}'); print(f'✅ LPIPS: {lpips.__version__}'); print(f'✅ CUDA: {torch.cuda.is_available()}')"
 
+
+
