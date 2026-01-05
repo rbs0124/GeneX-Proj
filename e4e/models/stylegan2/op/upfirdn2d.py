@@ -4,6 +4,7 @@ import torch
 from torch.autograd import Function
 from torch.utils.cpp_extension import load
 from torch.nn import functional as F
+from ._cuda_warning import show_cuda_kernel_warning
 
 module_path = os.path.dirname(__file__)
 try:
@@ -17,7 +18,7 @@ try:
 except Exception as e:
     # Colab 환경에서 Ninja가 없을 때 네이티브 연산 사용
     upfirdn2d_op = None
-    print(f"Warning: Custom CUDA kernel failed to load, using native operations: {e}")
+    show_cuda_kernel_warning(str(e))
 
 
 class UpFirDn2dBackward(Function):
