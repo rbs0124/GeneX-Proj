@@ -20,7 +20,11 @@ from torch.utils.file_baton import FileBaton
 #----------------------------------------------------------------------------
 # Global options.
 
-verbosity = 'brief' # Verbosity level: 'none', 'brief', 'full'
+# Colab 환경에서는 verbosity를 'none'으로 설정하여 메시지 출력 최소화
+if os.path.exists('/content') or 'COLAB_GPU' in os.environ:
+    verbosity = 'none'  # Colab: 메시지 출력 안 함
+else:
+    verbosity = 'brief'  # 로컬: 간단한 메시지 출력
 
 #----------------------------------------------------------------------------
 # Internal helper funcs.
@@ -110,9 +114,14 @@ def get_plugin(module_name, sources, **build_kwargs):
             torch.utils.cpp_extension.load(name=module_name, verbose=verbose_build, sources=sources, **build_kwargs)
         module = importlib.import_module(module_name)
 
-    except:
+    except Exception as e:
         if verbosity == 'brief':
             print('Failed!')
+        elif verbosity == 'none':
+            # Colab 환경: 조용하게 실패 처리 (에러만 발생시키지 않음)
+            pass
+        # Colab 환경에서는 예외를 발생시키지 않고 None 반환하도록 하지 않음
+        # (기존 동작 유지 - 예외 발생)
         raise
 
     # Print status and add to cache.
