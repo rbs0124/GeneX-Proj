@@ -30,21 +30,11 @@ def _init():
         sources = ['upfirdn2d.cpp', 'upfirdn2d.cu']
         sources = [os.path.join(os.path.dirname(__file__), s) for s in sources]
         try:
-            # Colab 환경에서 verbosity를 낮춰서 메시지 출력 최소화
-            import os
-            if os.path.exists('/content') or 'COLAB_GPU' in os.environ:
-                # Colab 환경: 조용하게 처리
-                import warnings
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    _plugin = custom_ops.get_plugin('upfirdn2d_plugin', sources=sources, extra_cuda_cflags=['--use_fast_math'])
-            else:
-                _plugin = custom_ops.get_plugin('upfirdn2d_plugin', sources=sources, extra_cuda_cflags=['--use_fast_math'])
-        except Exception as e:
-            # 한 번만 경고 출력
-            if _plugin is None:
-                warnings.warn(f'Failed to build CUDA kernels for upfirdn2d. Falling back to slow reference implementation. (This is normal in Colab without Ninja)')
-            _plugin = None
+            _plugin = custom_ops.get_plugin('upfirdn2d_plugin', sources=sources, extra_cuda_cflags=['--use_fast_math'])
+        except:
+            _plugin = None  # 실패 시 None으로 설정
+            # 경고는 한 번만 출력 (이미 _inited=True이므로 재호출 안 됨)
+            warnings.warn('Failed to build CUDA kernels for upfirdn2d. Falling back to slow reference implementation.')
     return _plugin is not None
 
 def _parse_scaling(scaling):
