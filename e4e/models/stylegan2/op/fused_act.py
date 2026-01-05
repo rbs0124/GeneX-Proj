@@ -6,13 +6,18 @@ from torch.autograd import Function
 from torch.utils.cpp_extension import load
 
 module_path = os.path.dirname(__file__)
-fused = load(
-    'fused',
-    sources=[
-        os.path.join(module_path, 'fused_bias_act.cpp'),
-        os.path.join(module_path, 'fused_bias_act_kernel.cu'),
-    ],
-)
+try:
+    fused = load(
+        'fused',
+        sources=[
+            os.path.join(module_path, 'fused_bias_act.cpp'),
+            os.path.join(module_path, 'fused_bias_act_kernel.cu'),
+        ],
+    )
+except Exception as e:
+    # Colab 환경에서 Ninja가 없을 때 네이티브 연산 사용
+    fused = None
+    print(f"Warning: Custom CUDA kernel failed to load, using native operations: {e}")
 
 
 class FusedLeakyReLUFunctionBackward(Function):
@@ -24,9 +29,13 @@ class FusedLeakyReLUFunctionBackward(Function):
 
         empty = grad_output.new_empty(0)
 
-        grad_input = fused.fused_bias_act(
-            grad_output, empty, out, 3, 1, negative_slope, scale
-        )
+        if fused is not None:
+            grad_input = fused.fused_bias_act(
+                grad_output, empty, out, 3, 1, negative_slope, scale
+            )
+        else:
+            # Native implementation fallback
+            grad_input = torch.nn.functional.leaky_relu(grad_output, negative_slope) * scale
 
         dim = [0]
 
@@ -40,9 +49,13 @@ class FusedLeakyReLUFunctionBackward(Function):
     @staticmethod
     def backward(ctx, gradgrad_input, gradgrad_bias):
         out, = ctx.saved_tensors
-        gradgrad_out = fused.fused_bias_act(
-            gradgrad_input, gradgrad_bias, out, 3, 1, ctx.negative_slope, ctx.scale
-        )
+        if fused is not None:
+            gradgrad_out = fused.fused_bias_act(
+                gradgrad_input, gradgrad_bias, out, 3, 1, ctx.negative_slope, ctx.scale
+            )
+        else:
+            # Native implementation fallback
+            gradgrad_out = torch.nn.functional.leaky_relu(gradgrad_input, ctx.negative_slope) * ctx.scale
 
         return gradgrad_out, None, None, None
 
@@ -51,7 +64,11 @@ class FusedLeakyReLUFunction(Function):
     @staticmethod
     def forward(ctx, input, bias, negative_slope, scale):
         empty = input.new_empty(0)
-        out = fused.fused_bias_act(input, bias, empty, 3, 0, negative_slope, scale)
+        if fused is not None:
+            out = fused.fused_bias_act(input, bias, empty, 3, 0, negative_slope, scale)
+        else:
+            # Native implementation fallback
+            out = torch.nn.functional.leaky_relu(input + bias.view(1, -1, 1, 1), negative_slope) * scale
         ctx.save_for_backward(out)
         ctx.negative_slope = negative_slope
         ctx.scale = scale
