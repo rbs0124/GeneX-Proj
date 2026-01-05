@@ -3,22 +3,11 @@ import os
 import torch
 from torch import nn
 from torch.autograd import Function
-from torch.utils.cpp_extension import load
-from ._cuda_warning import show_cuda_kernel_warning
+# CUDA 커널 로딩 비활성화 - 호환성을 위해 PyTorch 네이티브 연산 사용
+# from torch.utils.cpp_extension import load
 
-module_path = os.path.dirname(__file__)
-try:
-    fused = load(
-        'fused',
-        sources=[
-            os.path.join(module_path, 'fused_bias_act.cpp'),
-            os.path.join(module_path, 'fused_bias_act_kernel.cu'),
-        ],
-    )
-except Exception as e:
-    # Colab 환경에서 Ninja가 없을 때 네이티브 연산 사용
-    fused = None
-    show_cuda_kernel_warning(str(e))
+# CUDA plugin disabled for compatibility. Always uses PyTorch native operations.
+fused = None
 
 
 class FusedLeakyReLUFunctionBackward(Function):

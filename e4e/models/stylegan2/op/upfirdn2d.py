@@ -2,23 +2,12 @@ import os
 
 import torch
 from torch.autograd import Function
-from torch.utils.cpp_extension import load
+# CUDA 커널 로딩 비활성화 - 호환성을 위해 PyTorch 네이티브 연산 사용
+# from torch.utils.cpp_extension import load
 from torch.nn import functional as F
-from ._cuda_warning import show_cuda_kernel_warning
 
-module_path = os.path.dirname(__file__)
-try:
-    upfirdn2d_op = load(
-        'upfirdn2d',
-        sources=[
-            os.path.join(module_path, 'upfirdn2d.cpp'),
-            os.path.join(module_path, 'upfirdn2d_kernel.cu'),
-        ],
-    )
-except Exception as e:
-    # Colab 환경에서 Ninja가 없을 때 네이티브 연산 사용
-    upfirdn2d_op = None
-    show_cuda_kernel_warning(str(e))
+# CUDA plugin disabled for compatibility. Always uses PyTorch native operations.
+upfirdn2d_op = None
 
 
 class UpFirDn2dBackward(Function):
