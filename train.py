@@ -45,13 +45,28 @@ from stylegan2 import legacy
 
 # --- 하이퍼파라미터 및 경로 설정 ---
 class Config:
-    # 경로 설정
-    DATASET_MAP_PATH = './data/ff_database_map.csv'
-    E4E_CHECKPOINT_PATH = './pretrained_models/e4e_ffhq_encode.pt'
-    STYLEGAN2_CHECKPOINT_PATH = './pretrained_models/ffhq.pkl'
-    OUTPUT_DIR = './checkpoints'
-    SAMPLE_DIR = './generated_samples'
-    LOG_DIR = './logs'
+    # 경로 설정 (Colab 환경 호환)
+    # Colab 환경 자동 감지
+    IS_COLAB = os.path.exists('/content') or 'COLAB_GPU' in os.environ
+    
+    if IS_COLAB:
+        # Colab 환경: 절대 경로 사용
+        PROJECT_ROOT = '/content/GeneX-Proj'
+        DATASET_MAP_PATH = '/content/GeneX-Proj/data/ff_database_map.csv'
+        E4E_CHECKPOINT_PATH = '/content/GeneX-Proj/pretrained_models/e4e_ffhq_encode.pt'
+        STYLEGAN2_CHECKPOINT_PATH = '/content/GeneX-Proj/pretrained_models/ffhq.pkl'
+        OUTPUT_DIR = '/content/GeneX-Proj/checkpoints'
+        SAMPLE_DIR = '/content/GeneX-Proj/generated_samples'
+        LOG_DIR = '/content/GeneX-Proj/logs'
+    else:
+        # 로컬 환경: 상대 경로 사용
+        PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+        DATASET_MAP_PATH = './data/ff_database_map.csv'
+        E4E_CHECKPOINT_PATH = './pretrained_models/e4e_ffhq_encode.pt'
+        STYLEGAN2_CHECKPOINT_PATH = './pretrained_models/ffhq.pkl'
+        OUTPUT_DIR = './checkpoints'
+        SAMPLE_DIR = './generated_samples'
+        LOG_DIR = './logs'
 
     # 데이터 설정
     IMG_SIZE = 256

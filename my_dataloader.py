@@ -31,6 +31,17 @@ class FamilyDataset(Dataset):
         if not os.path.exists(mapping_file_path):
             raise FileNotFoundError(f"매핑 파일을 찾을 수 없습니다: {mapping_file_path}")
         
+        # Colab 환경 자동 감지
+        self.is_colab = os.path.exists('/content') or 'COLAB_GPU' in os.environ
+        
+        # 프로젝트 루트 경로 계산
+        if self.is_colab:
+            # Colab 환경: 절대 경로 사용
+            self.project_root = '/content/GeneX-Proj'
+        else:
+            # 로컬 환경: CSV 파일 위치 기준
+            self.project_root = os.path.dirname(os.path.dirname(os.path.abspath(mapping_file_path)))
+        
         self.mapping_df = pd.read_csv(mapping_file_path)
         self.transform = transform
         self.failed_indices = set()  # 로드 실패한 인덱스 기록
@@ -41,9 +52,49 @@ class FamilyDataset(Dataset):
         if missing_columns:
             raise ValueError(f"CSV 파일에 필수 컬럼이 없습니다: {missing_columns}")
         
+        # 경로 변환: Windows 스타일(\\) → Linux 스타일(/), 상대 경로 → 절대 경로
+        self._normalize_paths()
+        
         # 데이터 검증 (선택적)
         if validate_data:
             self._validate_dataset()
+    
+    def _normalize_paths(self):
+        """CSV 파일의 경로를 정규화 (Windows → Linux, 상대 → 절대)"""
+        path_columns = ['father_path', 'mother_path', 'child_path']
+        
+        for col in path_columns:
+            if col in self.mapping_df.columns:
+                self.mapping_df[col] = self.mapping_df[col].apply(self._normalize_single_path)
+    
+    def _normalize_single_path(self, path):
+        """단일 경로를 정규화 (Colab 환경 호환)"""
+        if pd.isna(path) or path == '':
+            return path
+        
+        # Windows 스타일 경로 구분자(\\)를 Linux 스타일(/)로 변환
+        path = path.replace('\\', '/')
+        
+        # 상대 경로 처리
+        if path.startswith('./'):
+            # ./data/... → 프로젝트 루트/data/...
+            path = path[2:]  # './' 제거
+            path = os.path.join(self.project_root, path)
+        elif not os.path.isabs(path):
+            # 상대 경로인 경우 (./ 없이 시작)
+            path = os.path.join(self.project_root, path)
+        
+        # 정규화 (중복 구분자 제거 등)
+        path = os.path.normpath(path)
+        
+        # Colab 환경에서는 항상 Linux 스타일(/) 사용
+        if self.is_colab:
+            path = path.replace(os.sep, '/')
+        elif os.sep != '/':
+            # 로컬 Windows 환경에서도 Linux 스타일로 통일 (호환성)
+            path = path.replace(os.sep, '/')
+        
+        return path
     
     def _validate_dataset(self):
         """데이터셋의 모든 이미지 경로가 유효한지 검증"""
