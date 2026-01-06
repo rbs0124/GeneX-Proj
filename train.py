@@ -104,7 +104,7 @@ class Config:
     SEED = 42           # 재현성을 위한 시드
     
     # 빠른 테스트 모드 (품질 확인용)
-    QUICK_TEST_MODE = False  # True: 빠른 테스트, False: 본격 학습 (검증 완료된 가중치로 본격 학습)
+    QUICK_TEST_MODE = True  # True: 빠른 테스트, False: 본격 학습 (검증 완료된 가중치로 본격 학습)
     QUICK_TEST_MAX_SAMPLES = 1000  # 빠른 테스트 시 사용할 최대 샘플 수
     QUICK_TEST_EPOCHS = 10  # 빠른 테스트 시 epoch 수
     

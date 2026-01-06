@@ -26,15 +26,12 @@ _plugin = None
 def _init():
     global _inited, _plugin
     if not _inited:
-        _inited = True  # 먼저 True로 설정하여 반복 호출 방지
         sources = ['upfirdn2d.cpp', 'upfirdn2d.cu']
         sources = [os.path.join(os.path.dirname(__file__), s) for s in sources]
         try:
             _plugin = custom_ops.get_plugin('upfirdn2d_plugin', sources=sources, extra_cuda_cflags=['--use_fast_math'])
         except:
-            _plugin = None  # 실패 시 None으로 설정
-            # 경고는 한 번만 출력 (이미 _inited=True이므로 재호출 안 됨)
-            warnings.warn('Failed to build CUDA kernels for upfirdn2d. Falling back to slow reference implementation.')
+            warnings.warn('Failed to build CUDA kernels for upfirdn2d. Falling back to slow reference implementation. Details:\n\n' + traceback.format_exc())
     return _plugin is not None
 
 def _parse_scaling(scaling):

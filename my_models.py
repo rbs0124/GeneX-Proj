@@ -11,13 +11,18 @@ import math
 # ============================================
 class FiLMLayer(nn.Module):
     """
-    부모별 기여도를 동적으로 조절하는 FiLM 레이어.
-    gamma(스케일)와 beta(시프트)를 학습하여 특징을 조절합니다.
+    상대방의 특징을 조건(Condition)으로 받아 내 특징을 변조
     """
     def __init__(self, feature_dim):
         super().__init__()
         self.gamma = nn.Linear(feature_dim, feature_dim)
         self.beta = nn.Linear(feature_dim, feature_dim)
+        
+        # 초기화: Gamma는 0 근처(변화 없음), Beta는 0으로 시작
+        nn.init.zeros_(self.gamma.weight)
+        nn.init.zeros_(self.gamma.bias)
+        nn.init.zeros_(self.beta.weight)
+        nn.init.zeros_(self.beta.bias)
     
     def forward(self, x, conditioning):
         """
@@ -29,104 +34,43 @@ class FiLMLayer(nn.Module):
         """
         gamma = self.gamma(conditioning)
         beta = self.beta(conditioning)
-        return gamma * x + beta
+        # 1 + gamma를 곱하여 초기 학습 시 원본 유지
+        return x * (1 + gamma) + beta
 
 
 # ============================================
-# 보조 모듈: Layer-wise Processing Block
+# 보조 모듈: Per-Layer Processor
 # ============================================
-class LayerWiseBlock(nn.Module):
+class LayerWiseProcessor(nn.Module):
     """
-    StyleGAN2의 18개 레이어를 개별적으로 처리하는 블록.
-    각 레이어(512차원)를 독립적으로 변환합니다.
+    단일 레이어(512차원)를 처리하는 블록
+    각 스타일 레이어(Shape, Texture 등)를 독립적으로 학습합니다.
     """
-    def __init__(self, latent_dim=512, hidden_dim=512, dropout=0.1):
+    def __init__(self, input_dim=512, hidden_dim=512, dropout=0.1):
         super().__init__()
+        # Residual Block 구조
         self.net = nn.Sequential(
-            nn.Linear(latent_dim, hidden_dim),
+            nn.Linear(input_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
             nn.LeakyReLU(0.2, inplace=True),
             nn.Dropout(dropout),
-            nn.Linear(hidden_dim, latent_dim),
-            nn.LayerNorm(latent_dim)
+            nn.Linear(hidden_dim, input_dim),
+            # 마지막 LayerNorm은 제거하여 StyleGAN 입력 분포 유지
         )
-        # Residual connection을 위한 초기화
-        self._init_weights()
-    
-    def _init_weights(self):
-        """Xavier 초기화로 안정적인 학습 유도"""
-        for m in self.modules():
-            if isinstance(m, nn.Linear):
-                nn.init.xavier_uniform_(m.weight)
-                if m.bias is not None:
-                    nn.init.zeros_(m.bias)
-    
+        
     def forward(self, x):
-        """
-        Args:
-            x: [batch, latent_dim]
-        Returns:
-            [batch, latent_dim]
-        """
-        return x + self.net(x)  # Residual connection
+        return x + self.net(x)  # Skip Connection으로 학습 안정성 확보
+
+
 
 
 # ============================================
-# 보조 모듈: Attention-based Fusion
-# ============================================
-class AttentionFusion(nn.Module):
-    """
-    부모 두 명의 특징을 어텐션 메커니즘으로 융합.
-    각 부모의 중요도를 학습합니다.
-    """
-    def __init__(self, feature_dim):
-        super().__init__()
-        self.query = nn.Linear(feature_dim, feature_dim)
-        self.key = nn.Linear(feature_dim, feature_dim)
-        self.value = nn.Linear(feature_dim, feature_dim)
-        self.scale = math.sqrt(feature_dim)
-    
-    def forward(self, father, mother):
-        """
-        Args:
-            father: [batch, feature_dim]
-            mother: [batch, feature_dim]
-        Returns:
-            융합된 특징 [batch, feature_dim]
-        """
-        # 부모 두 명을 스택
-        parents = torch.stack([father, mother], dim=1)  # [batch, 2, feature_dim]
-        
-        # Self-attention
-        q = self.query(parents)  # [batch, 2, feature_dim]
-        k = self.key(parents)
-        v = self.value(parents)
-        
-        # Attention weights
-        attn = torch.matmul(q, k.transpose(-2, -1)) / self.scale  # [batch, 2, 2]
-        attn = F.softmax(attn, dim=-1)
-        
-        # Weighted sum
-        out = torch.matmul(attn, v)  # [batch, 2, feature_dim]
-        
-        # 평균으로 융합
-        return out.mean(dim=1)  # [batch, feature_dim]
-
-
-# ============================================
-# 메인 모델: Enhanced InheritanceMLP
+# 메인 모델: InheritanceMLP (Optimized)
 # ============================================
 class InheritanceMLP(nn.Module):
     """
-    개선된 상속 네트워크 (Enhanced Version)
-    
-    주요 개선사항:
-    1. Layer-wise Processing: 18개 레이어를 개별 처리
-    2. FiLM Gating: 부모별 기여도 동적 조절
-    3. Attention Fusion: 부모 특징 지능적 융합
-    4. Residual Connections: 깊은 네트워크 안정화
-    5. LayerNorm & Dropout: 정규화 및 과적합 방지
-    6. Probabilistic Output: 분포 학습으로 다양성 확보
+    StyleGAN2의 W+ 공간(18x512) 구조를 보존하는 상속 네트워크.
+    Flatten 없이 레이어별로 처리하여 Disentanglement(특징 분리) 성능을 극대화함.
     """
     
     def __init__(self, 
@@ -134,144 +78,84 @@ class InheritanceMLP(nn.Module):
                  latent_dim=512, 
                  hidden_dim=512,
                  use_film=True,
-                 use_attention=True,
+                 use_attention=True,  # 호환성을 위해 유지하지만 사용하지 않음
                  dropout=0.1):
-        """
-        Args:
-            num_layers: StyleGAN2 레이어 수 (기본 18)
-            latent_dim: 각 레이어의 차원 (기본 512)
-            hidden_dim: 은닉층 차원
-            use_film: FiLM 게이팅 사용 여부
-            use_attention: 어텐션 융합 사용 여부
-            dropout: 드롭아웃 비율
-        """
         super().__init__()
         
         self.num_layers = num_layers
         self.latent_dim = latent_dim
         self.use_film = use_film
-        self.use_attention = use_attention
         
-        # 1. 부모 특징 인코더 (각 부모를 독립적으로 인코딩)
-        self.father_encoder = self._build_encoder(hidden_dim, dropout)
-        self.mother_encoder = self._build_encoder(hidden_dim, dropout)
-        
-        # 2. FiLM 레이어 (부모별 기여도 조절)
-        if use_film:
-            self.film_father = FiLMLayer(hidden_dim)
-            self.film_mother = FiLMLayer(hidden_dim)
-        
-        # 3. Attention 융합
-        if use_attention:
-            self.attention_fusion = AttentionFusion(hidden_dim)
-        
-        # 4. Layer-wise 처리 블록 (18개 레이어 각각 처리)
+        # 1. 레이어별 처리를 위한 모듈 리스트
+        # 18개의 독립적인 네트워크를 생성하여 각 레이어의 역할을 침범하지 않음
         self.layer_processors = nn.ModuleList([
-            LayerWiseBlock(latent_dim, hidden_dim, dropout) 
+            LayerWiseProcessor(latent_dim, hidden_dim, dropout)
             for _ in range(num_layers)
         ])
         
-        # 5. 글로벌 융합 네트워크
-        fusion_input_dim = hidden_dim if use_attention else hidden_dim * 2
-        self.global_fusion = nn.Sequential(
-            nn.Linear(fusion_input_dim, hidden_dim * 2),
-            nn.LayerNorm(hidden_dim * 2),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim * 2, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.LeakyReLU(0.2, inplace=True)
-        )
-        
-        # 6. 레이어별 디코더 (글로벌 특징 → 각 레이어의 잠재벡터)
-        self.layer_decoders = nn.ModuleList([
+        # 2. FiLM 레이어 (옵션)
+        if use_film:
+            self.film_modules = nn.ModuleList([
+                FiLMLayer(latent_dim) for _ in range(num_layers)
+            ])
+
+        # 3. 융합 레이어 (Fusion)
+        # 아빠와 엄마의 특징을 합치는 결정적 부분
+        self.fusion_layers = nn.ModuleList([
             nn.Sequential(
-                nn.Linear(hidden_dim, latent_dim),
-                nn.LayerNorm(latent_dim)
-            )
-            for _ in range(num_layers)
+                nn.Linear(latent_dim * 2, hidden_dim),
+                nn.LeakyReLU(0.2, inplace=True),
+                nn.Linear(hidden_dim, latent_dim)
+            ) for _ in range(num_layers)
         ])
         
-        # 7. 학습 가능한 부모 가중치 (레이어별)
-        self.layer_parent_weights = nn.Parameter(torch.ones(num_layers) * 0.5)
-        
-        # 가중치 초기화
-        self.apply(self._init_weights)
-    
-    def _build_encoder(self, hidden_dim, dropout):
-        """부모 인코더 구축"""
-        return nn.Sequential(
-            nn.Linear(self.num_layers * self.latent_dim, hidden_dim * 2),
-            nn.LayerNorm(hidden_dim * 2),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim * 2, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.LeakyReLU(0.2, inplace=True)
-        )
-    
-    def _init_weights(self, m):
-        """가중치 초기화"""
-        if isinstance(m, nn.Linear):
-            nn.init.xavier_uniform_(m.weight)
-            if m.bias is not None:
-                nn.init.zeros_(m.bias)
-        elif isinstance(m, nn.LayerNorm):
-            nn.init.ones_(m.weight)
-            nn.init.zeros_(m.bias)
-    
+        # 4. 학습 가능한 유전 가중치 (Learnable Gene Bias)
+        # 레이어별로 아빠를 더 닮을지, 엄마를 더 닮을지 학습 (초기값 0)
+        self.gene_bias = nn.Parameter(torch.zeros(num_layers, 1))
+
     def forward(self, w_father, w_mother):
         """
         Args:
-            w_father: [batch, 18, 512] 아버지 W+ 벡터
-            w_mother: [batch, 18, 512] 어머니 W+ 벡터
+            w_father: [batch, 18, 512]
+            w_mother: [batch, 18, 512]
         Returns:
-            예측된 자녀 W+ 벡터 [batch, 18, 512]
+            w_child:  [batch, 18, 512]
         """
         batch_size = w_father.size(0)
-        
-        # Step 1: 부모 특징 인코딩
-        w_father_flat = w_father.reshape(batch_size, -1)
-        w_mother_flat = w_mother.reshape(batch_size, -1)
-        
-        father_feat = self.father_encoder(w_father_flat)  # [batch, hidden_dim]
-        mother_feat = self.mother_encoder(w_mother_flat)  # [batch, hidden_dim]
-        
-        # Step 2: FiLM 게이팅 (부모별 기여도 조절)
-        if self.use_film:
-            father_feat = self.film_father(father_feat, mother_feat)
-            mother_feat = self.film_mother(mother_feat, father_feat)
-        
-        # Step 3: 부모 특징 융합
-        if self.use_attention:
-            fused_feat = self.attention_fusion(father_feat, mother_feat)
-        else:
-            fused_feat = torch.cat([father_feat, mother_feat], dim=1)
-        
-        # Step 4: 글로벌 융합
-        global_feat = self.global_fusion(fused_feat)  # [batch, hidden_dim]
-        
-        # Step 5: 레이어별 디코딩
-        layer_outputs = []
+        outputs = []
+
+        # 18개의 레이어를 순회하며 각각 처리 (병목 제거의 핵심)
         for i in range(self.num_layers):
-            # 글로벌 특징을 각 레이어의 잠재벡터로 변환
-            layer_latent = self.layer_decoders[i](global_feat)  # [batch, latent_dim]
+            # [Batch, 512] 추출
+            f_feat = w_father[:, i, :]
+            m_feat = w_mother[:, i, :]
             
-            # 부모의 해당 레이어 정보와 결합 (residual)
-            # 학습 가능한 가중치 사용 (DNA-Net 스타일)
-            w_f = torch.sigmoid(self.layer_parent_weights[i])  # 아버지 기여도 [0, 1]
-            w_m = 1 - w_f  # 어머니 기여도
-            parent_layer = w_f * w_father[:, i, :] + w_m * w_mother[:, i, :]
-            layer_latent = layer_latent + parent_layer
+            # 1. FiLM 적용 (서로의 특징 교환)
+            if self.use_film:
+                # 아빠 특징에 엄마 정보를 조건으로 줌 (반대도 가능하지만 단순화)
+                f_mod = self.film_modules[i](f_feat, m_feat)
+                m_mod = self.film_modules[i](m_feat, f_feat)
+            else:
+                f_mod, m_mod = f_feat, m_feat
+
+            # 2. 특징 융합 (Concatenation)
+            combined = torch.cat([f_mod, m_mod], dim=1) # [Batch, 1024]
+            child_base = self.fusion_layers[i](combined) # [Batch, 512]
             
-            # Layer-wise 처리
-            layer_latent = self.layer_processors[i](layer_latent)
-            layer_outputs.append(layer_latent)
+            # 3. 잔차 학습 및 바이어스 적용
+            # 기본적으로 부모의 가중 평균에서 시작하도록 유도 (학습 초기 안정성)
+            bias = torch.sigmoid(self.gene_bias[i]) # 0~1 사이 값
+            parent_avg = bias * f_feat + (1 - bias) * m_feat
+            
+            # 최종 레이어 출력: 부모 평균 + 모델이 학습한 변화량(Delta)
+            child_feat = parent_avg + self.layer_processors[i](child_base)
+            
+            outputs.append(child_feat)
+
+        # [Batch, 18, 512]로 다시 결합
+        w_child = torch.stack(outputs, dim=1)
         
-        # [batch, num_layers, latent_dim]로 스택
-        w_child_base = torch.stack(layer_outputs, dim=1)
-        
-        return w_child_base
+        return w_child
 
 
 # ============================================
