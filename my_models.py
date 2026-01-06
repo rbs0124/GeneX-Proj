@@ -57,6 +57,22 @@ class LayerWiseProcessor(nn.Module):
             nn.Linear(hidden_dim, input_dim),
             # 마지막 LayerNorm은 제거하여 StyleGAN 입력 분포 유지
         )
+        # [핵심 수정] 가중치를 0으로 초기화하는 함수 호출
+        self._init_weights()
+        
+    def _init_weights(self):
+        """
+        마지막 레이어의 가중치와 편향을 0으로 설정합니다.
+        이렇게 하면 학습 초기에는 입력값이 그대로 출력(Residual=0)되어
+        '아빠+아빠=아빠'가 보장됩니다.
+        """
+        # 마지막 Linear 레이어 가져오기
+        last_layer = self.net[-1]
+        
+        # 가중치와 편향을 0으로 만듦
+        nn.init.zeros_(last_layer.weight)
+        if last_layer.bias is not None:
+            nn.init.zeros_(last_layer.bias)
         
     def forward(self, x):
         return x + self.net(x)  # Skip Connection으로 학습 안정성 확보
@@ -111,7 +127,7 @@ class InheritanceMLP(nn.Module):
         
         # 4. 학습 가능한 유전 가중치 (Learnable Gene Bias)
         # 레이어별로 아빠를 더 닮을지, 엄마를 더 닮을지 학습 (초기값 0)
-        self.gene_bias = nn.Parameter(torch.zeros(num_layers, 1))
+        self.gene_bias = nn.Parameter(torch.randn(num_layers, 1))
 
     def forward(self, w_father, w_mother):
         """

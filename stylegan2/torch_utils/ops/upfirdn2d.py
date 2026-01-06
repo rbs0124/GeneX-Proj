@@ -26,12 +26,10 @@ _plugin = None
 def _init():
     global _inited, _plugin
     if not _inited:
-        sources = ['upfirdn2d.cpp', 'upfirdn2d.cu']
-        sources = [os.path.join(os.path.dirname(__file__), s) for s in sources]
-        try:
-            _plugin = custom_ops.get_plugin('upfirdn2d_plugin', sources=sources, extra_cuda_cflags=['--use_fast_math'])
-        except:
-            warnings.warn('Failed to build CUDA kernels for upfirdn2d. Falling back to slow reference implementation. Details:\n\n' + traceback.format_exc())
+        # Custom CUDA kernel loading is disabled for compatibility.
+        # Using native PyTorch operations instead.
+        _plugin = None
+        _inited = True
     return _plugin is not None
 
 def _parse_scaling(scaling):
@@ -232,6 +230,11 @@ def _upfirdn2d_cuda(up=1, down=1, padding=0, flip_filter=False, gain=1):
             if f is None:
                 f = torch.ones([1, 1], dtype=torch.float32, device=x.device)
             assert isinstance(f, torch.Tensor) and f.ndim in [1, 2]
+            
+            # Use native PyTorch implementation if plugin is not available
+            if _plugin is None:
+                return _upfirdn2d_ref(x, f, up=(upx, upy), down=(downx, downy), padding=(padx0, padx1, pady0, pady1), flip_filter=flip_filter, gain=gain)
+            
             y = x
             if f.ndim == 2:
                 y = _plugin.upfirdn2d(y, f, upx, upy, downx, downy, padx0, padx1, pady0, pady1, flip_filter, gain)

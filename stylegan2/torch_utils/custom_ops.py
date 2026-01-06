@@ -46,6 +46,13 @@ _cached_plugins = dict()
 def get_plugin(module_name, sources, **build_kwargs):
     assert verbosity in ['none', 'brief', 'full']
 
+    # Disable CUDA plugins for compatibility (use native PyTorch instead)
+    disabled_plugins = ['upfirdn2d_plugin', 'bias_act_plugin', 'filtered_lrelu_plugin']
+    if module_name in disabled_plugins:
+        if module_name not in _cached_plugins:
+            _cached_plugins[module_name] = None
+        return None
+
     # Already cached?
     if module_name in _cached_plugins:
         return _cached_plugins[module_name]
