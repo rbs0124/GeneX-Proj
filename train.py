@@ -36,108 +36,12 @@ sys.path.append('stylegan2')
 from my_dataloader import FamilyDataset
 from my_models import InheritanceMLP
 from logging_script import TrainingLogger
+from config import Config  # 학습 설정을 config.py에서 import
 
 # --- 클론한 외부 저장소 임포트 ---
 from models.psp import pSp  # e4e 경로가 추가되어서 직접 import 가능
 from criteria.id_loss import IDLoss  # e4e 경로가 추가되어서 직접 import 가능
 from stylegan2 import legacy
-
-
-# --- 하이퍼파라미터 및 경로 설정 ---
-class Config:
-    # 경로 설정 (Colab 환경 호환)
-    # Colab 환경 자동 감지
-    IS_COLAB = os.path.exists('/content') or 'COLAB_GPU' in os.environ
-    
-    if IS_COLAB:
-        # Colab 환경: 절대 경로 사용
-        PROJECT_ROOT = '/content/GeneX-Proj'
-        DATASET_MAP_PATH = '/content/GeneX-Proj/data/ff_database_map.csv'
-        E4E_CHECKPOINT_PATH = '/content/GeneX-Proj/pretrained_models/e4e_ffhq_encode.pt'
-        STYLEGAN2_CHECKPOINT_PATH = '/content/GeneX-Proj/pretrained_models/ffhq.pkl'
-        OUTPUT_DIR = '/content/GeneX-Proj/checkpoints'
-        SAMPLE_DIR = '/content/GeneX-Proj/generated_samples'
-        LOG_DIR = '/content/GeneX-Proj/logs'
-    else:
-        # 로컬 환경: 상대 경로 사용
-        PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-        DATASET_MAP_PATH = './data/ff_database_map.csv'
-        E4E_CHECKPOINT_PATH = './pretrained_models/e4e_ffhq_encode.pt'
-        STYLEGAN2_CHECKPOINT_PATH = './pretrained_models/ffhq.pkl'
-        OUTPUT_DIR = './checkpoints'
-        SAMPLE_DIR = './generated_samples'
-        LOG_DIR = './logs'
-
-    # 데이터 설정
-    IMG_SIZE = 256
-    BATCH_SIZE = 4  # 8GB GPU: 6은 OOM 발생, 4가 안전
-    VAL_SPLIT = 0.1  # 검증 데이터 비율
-    NUM_WORKERS = 2
-    
-    # 디바이스 설정
-    DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-    # Phase 1 설정 (MLP만 학습) - 본격 학습 모드
-    PHASE1_EPOCHS = 50  # 본격 학습: 50 epoch
-    PHASE1_LR = 1e-4
-    PHASE1_SCHEDULER_PATIENCE = 5  # 본격 학습: 5 epoch까지 기다림
-    PHASE1_SCHEDULER_FACTOR = 0.5
-
-    # Phase 2 설정 (전체 미세조정)
-    PHASE2_EPOCHS = 100
-    PHASE2_LR_MLP = 1e-5
-    PHASE2_LR_ENCODER = 2e-7
-    
-    # 손실 가중치 (검증 완료: baseline 조합 - 최적 성능)
-    W_LATENT = 3.0      # W+ 공간 MSE 손실 (얼굴 구조 학습)
-    W_LPIPS = 1.0       # LPIPS 지각 손실 (이미지 품질)
-    W_IDENTITY = 0.3    # Identity 손실 (얼굴 유사도) - 증가: 부모 특징 학습 강화
-    
-    # 단계적 학습 설정
-    USE_PROGRESSIVE_TRAINING = True  # 단계적 학습 사용 여부
-    IDENTITY_START_EPOCH = 10        # Identity Loss 시작 epoch (10 epoch 이후)
-    IDENTITY_MAX_EPOCH = 25          # Identity Loss 최대값 도달 epoch (25 epoch에서 최대값)
-    # Epoch 1-10 (형태 학습) + Epoch 11-25 (점진적 유사도 학습) + Epoch 26-50 (최대값 유지)
-    
-    # 학습 안정화
-    GRAD_CLIP = 1.0     # Gradient clipping
-    SEED = 42           # 재현성을 위한 시드
-    
-    # 빠른 테스트 모드 (품질 확인용)
-    QUICK_TEST_MODE = True  # True: 빠른 테스트, False: 본격 학습 (검증 완료된 가중치로 본격 학습)
-    QUICK_TEST_MAX_SAMPLES = 1000  # 빠른 테스트 시 사용할 최대 샘플 수
-    QUICK_TEST_EPOCHS = 10  # 빠른 테스트 시 epoch 수
-    
-    # 검증 및 저장 - 본격 학습 모드
-    VAL_EVERY = 1       # 본격 학습: 매 epoch마다 검증
-    SAVE_EVERY = 5      # 본격 학습: 5 epoch마다 체크포인트 저장
-    SAMPLE_EVERY = 1    # 본격 학습: 매 epoch마다 샘플 이미지 생성
-    NUM_SAMPLES = 4     # 본격 학습: 샘플 4개 생성
-    
-    # 빠른 테스트 모드 설정 (QUICK_TEST_MODE가 True일 때 적용)
-    def get_val_every(self):
-        return 3 if self.QUICK_TEST_MODE else 1
-    
-    def get_sample_every(self):
-        return 5 if self.QUICK_TEST_MODE else 1
-    
-    def get_phase1_epochs(self):
-        return self.QUICK_TEST_EPOCHS if self.QUICK_TEST_MODE else self.PHASE1_EPOCHS
-    
-    # 조기 종료 (Epoch 12 이후 학습 정체 패턴 고려)
-    EARLY_STOP_PATIENCE = 7  # 본격 학습: 7 epoch 개선 없으면 종료 (Epoch 12 이후 정체 고려)
-    
-    # 체크포인트 재개 (Resume)
-    RESUME_FROM = 'auto'  # None이면 새로 시작, 경로 지정하면 해당 체크포인트에서 재개
-    # 예시: RESUME_FROM = './checkpoints/best_mlp_phase1.pt'
-    # 예시: RESUME_FROM = './checkpoints/mlp_phase1_epoch_10.pt'
-    # 예시: RESUME_FROM = 'auto'  # 자동으로 최신 체크포인트 찾기 (best 우선, 없으면 최신 epoch)
-    
-    # MLP 설정
-    MLP_HIDDEN_DIM = 512
-    MLP_DROPOUT = 0.1
-    MLP_USE_FILM = True
-    MLP_USE_ATTENTION = True
 
 # ============================================
 # 유틸리티 함수들
