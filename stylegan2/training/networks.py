@@ -283,11 +283,17 @@ class SynthesisLayer(torch.nn.Module):
             self.noise_strength = torch.nn.Parameter(torch.zeros([]))
         self.bias = torch.nn.Parameter(torch.zeros([out_channels]))
 
-    def forward(self, x, w, noise_mode='random', fused_modconv=True, gain=1):
+    def forward(self, x, w=None, styles=None, noise_mode='random', fused_modconv=True, gain=1):
         assert noise_mode in ['random', 'const', 'none']
         in_resolution = self.resolution // self.up
         misc.assert_shape(x, [None, self.weight.shape[1], in_resolution, in_resolution])
-        styles = self.affine(w)
+        # 기본 경로: w -> affine(w) -> styles
+        # v2 경로: 외부에서 styles(S-space)를 주입하면 affine을 건너뜀
+        if styles is None:
+            assert w is not None, "Either w or styles must be provided"
+            styles = self.affine(w)
+        else:
+            misc.assert_shape(styles, [x.shape[0], self.weight.shape[1]])
 
         noise = None
         if self.use_noise and noise_mode == 'random':
@@ -317,8 +323,16 @@ class ToRGBLayer(torch.nn.Module):
         self.bias = torch.nn.Parameter(torch.zeros([out_channels]))
         self.weight_gain = 1 / np.sqrt(in_channels * (kernel_size ** 2))
 
-    def forward(self, x, w, fused_modconv=True):
-        styles = self.affine(w) * self.weight_gain
+    def forward(self, x, w=None, styles=None, fused_modconv=True):
+        # 기본 경로: w -> affine(w) -> styles
+        # v2 경로: 외부에서 styles(S-space)를 주입하면 affine을 건너뜀
+        if styles is None:
+            assert w is not None, "Either w or styles must be provided"
+            styles = self.affine(w)
+        else:
+            misc.assert_shape(styles, [x.shape[0], self.weight.shape[1]])
+        # ToRGB는 기존 구현에서 weight_gain이 곱해짐
+        styles = styles * self.weight_gain
         x = modulated_conv2d(x=x, weight=self.weight, styles=styles, demodulate=False, fused_modconv=fused_modconv)
         x = bias_act.bias_act(x, self.bias.to(x.dtype), clamp=self.conv_clamp)
         return x
@@ -376,41 +390,67 @@ class SynthesisBlock(torch.nn.Module):
             self.skip = Conv2dLayer(in_channels, out_channels, kernel_size=1, bias=False, up=2,
                 resample_filter=resample_filter, channels_last=self.channels_last)
 
-    def forward(self, x, img, ws, force_fp32=False, fused_modconv=None, **layer_kwargs):
-        misc.assert_shape(ws, [None, self.num_conv + self.num_torgb, self.w_dim])
-        w_iter = iter(ws.unbind(dim=1))
+    def forward(self, x, img, ws=None, styles=None, force_fp32=False, fused_modconv=None, **layer_kwargs):
+        # styles가 주어지면 ws 없이 S-space injection 경로로 동작
+        if styles is None:
+            misc.assert_shape(ws, [None, self.num_conv + self.num_torgb, self.w_dim])
+            w_iter = iter(ws.unbind(dim=1))
+            s_iter = None
+            batch_size = ws.shape[0]
+        else:
+            assert isinstance(styles, (list, tuple)), "styles must be a list/tuple of per-layer style tensors"
+            assert len(styles) == (self.num_conv + self.num_torgb), (
+                f"styles length mismatch: expected {self.num_conv + self.num_torgb}, got {len(styles)}"
+            )
+            s_iter = iter(styles)
+            w_iter = None
+            batch_size = styles[0].shape[0]
         dtype = torch.float16 if self.use_fp16 and not force_fp32 else torch.float32
         memory_format = torch.channels_last if self.channels_last and not force_fp32 else torch.contiguous_format
         if fused_modconv is None:
             with misc.suppress_tracer_warnings(): # this value will be treated as a constant
-                fused_modconv = (not self.training) and (dtype == torch.float32 or int(x.shape[0]) == 1)
+                fused_modconv = (not self.training) and (dtype == torch.float32 or int(batch_size) == 1)
 
         # Input.
         if self.in_channels == 0:
             x = self.const.to(dtype=dtype, memory_format=memory_format)
-            x = x.unsqueeze(0).repeat([ws.shape[0], 1, 1, 1])
+            x = x.unsqueeze(0).repeat([batch_size, 1, 1, 1])
         else:
             misc.assert_shape(x, [None, self.in_channels, self.resolution // 2, self.resolution // 2])
             x = x.to(dtype=dtype, memory_format=memory_format)
 
         # Main layers.
         if self.in_channels == 0:
-            x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+            if s_iter is None:
+                x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+            else:
+                x = self.conv1(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv, **layer_kwargs)
         elif self.architecture == 'resnet':
             y = self.skip(x, gain=np.sqrt(0.5))
-            x = self.conv0(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
-            x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, gain=np.sqrt(0.5), **layer_kwargs)
+            if s_iter is None:
+                x = self.conv0(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+                x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, gain=np.sqrt(0.5), **layer_kwargs)
+            else:
+                x = self.conv0(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv, **layer_kwargs)
+                x = self.conv1(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv, gain=np.sqrt(0.5), **layer_kwargs)
             x = y.add_(x)
         else:
-            x = self.conv0(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
-            x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+            if s_iter is None:
+                x = self.conv0(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+                x = self.conv1(x, next(w_iter), fused_modconv=fused_modconv, **layer_kwargs)
+            else:
+                x = self.conv0(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv, **layer_kwargs)
+                x = self.conv1(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv, **layer_kwargs)
 
         # ToRGB.
         if img is not None:
             misc.assert_shape(img, [None, self.img_channels, self.resolution // 2, self.resolution // 2])
             img = upfirdn2d.upsample2d(img, self.resample_filter)
         if self.is_last or self.architecture == 'skip':
-            y = self.torgb(x, next(w_iter), fused_modconv=fused_modconv)
+            if s_iter is None:
+                y = self.torgb(x, next(w_iter), fused_modconv=fused_modconv)
+            else:
+                y = self.torgb(x, w=None, styles=next(s_iter), fused_modconv=fused_modconv)
             y = y.to(dtype=torch.float32, memory_format=torch.contiguous_format)
             img = img.add_(y) if img is not None else y
 
@@ -454,21 +494,41 @@ class SynthesisNetwork(torch.nn.Module):
                 self.num_ws += block.num_torgb
             setattr(self, f'b{res}', block)
 
-    def forward(self, ws, **block_kwargs):
-        block_ws = []
-        with torch.autograd.profiler.record_function('split_ws'):
-            misc.assert_shape(ws, [None, self.num_ws, self.w_dim])
-            ws = ws.to(torch.float32)
-            w_idx = 0
-            for res in self.block_resolutions:
-                block = getattr(self, f'b{res}')
-                block_ws.append(ws.narrow(1, w_idx, block.num_conv + block.num_torgb))
-                w_idx += block.num_conv
+    def forward(self, ws=None, styles=None, **block_kwargs):
+        """
+        기본 경로: ws(W+)로 합성
+        v2 경로: styles(list[Tensor])로 S-space injection 합성
+          - styles는 self.num_ws 길이의 리스트이며, 각 원소는 [B, in_channels] 텐서
+          - 블록별로 (num_conv + num_torgb)만큼 순서대로 소비
+        """
+        if styles is None:
+            block_ws = []
+            with torch.autograd.profiler.record_function('split_ws'):
+                misc.assert_shape(ws, [None, self.num_ws, self.w_dim])
+                ws = ws.to(torch.float32)
+                w_idx = 0
+                for res in self.block_resolutions:
+                    block = getattr(self, f'b{res}')
+                    block_ws.append(ws.narrow(1, w_idx, block.num_conv + block.num_torgb))
+                    w_idx += block.num_conv
 
+            x = img = None
+            for res, cur_ws in zip(self.block_resolutions, block_ws):
+                block = getattr(self, f'b{res}')
+                x, img = block(x, img, cur_ws, styles=None, **block_kwargs)
+            return img
+
+        # S-space injection 경로
+        assert isinstance(styles, (list, tuple)), "styles must be a list/tuple"
+        assert len(styles) == self.num_ws, f"styles length mismatch: expected {self.num_ws}, got {len(styles)}"
+        s_idx = 0
         x = img = None
-        for res, cur_ws in zip(self.block_resolutions, block_ws):
+        for res in self.block_resolutions:
             block = getattr(self, f'b{res}')
-            x, img = block(x, img, cur_ws, **block_kwargs)
+            n = block.num_conv + block.num_torgb
+            cur_styles = styles[s_idx : s_idx + n]
+            s_idx += n
+            x, img = block(x, img, ws=None, styles=cur_styles, **block_kwargs)
         return img
 
 #----------------------------------------------------------------------------

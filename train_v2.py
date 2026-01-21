@@ -1,0 +1,192 @@
+"""
+train_v2.py
+===========
+GeneX v2.0 (Phase 1) 학습 스크립트:
+
+목표:
+- e4e로 (father, mother, child_real) 이미지를 ws(W+)로 인코딩
+- StyleGAN2-ADA Generator의 affine(modulation) 출력으로부터 S-code를 추출 (ws -> S)
+- 3-Split Fusion MLP가 (S_father, S_mother) -> S_child_real 을 회귀하도록 학습
+
+이 Phase 1은 "S-space에서의 상속 융합" 자체를 학습하는 단계이며,
+S_child를 직접 generator에 넣어 이미지로 만드는 단계는 Phase 1 이후에 추가 구현한다.
+"""
+
+import os
+import sys
+import argparse
+from dataclasses import asdict
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from torchvision import transforms
+
+sys.path.append("stylegan2")
+
+from my_dataloader import FamilyDataset
+from e4e.models.psp import pSp
+from stylegan2 import legacy
+
+from s_space import extract_s_code_from_ws
+from my_models_v2 import SplitFusionBlock, SplitSpec
+
+
+class TrainV2Config:
+    # paths
+    MAPPING_CSV = "./data/ff_database_map.csv"
+    E4E_CKPT = "./pretrained_models/e4e_ffhq_encode.pt"
+    STYLEGAN_PKL = "./pretrained_models/ffhq.pkl"
+    OUTPUT_DIR = "./checkpoints_v2"
+
+    # data
+    IMG_SIZE = 256
+    BATCH_SIZE = 2
+    NUM_WORKERS = 2
+
+    # train
+    EPOCHS = 10
+    LR = 1e-4
+    WEIGHT_DECAY = 0.0
+
+    DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def load_models(cfg: TrainV2Config):
+    ckpt = torch.load(cfg.E4E_CKPT, map_location="cpu")
+    opts = ckpt["opts"]
+    opts["checkpoint_path"] = cfg.E4E_CKPT
+    opts = argparse.Namespace(**opts)
+    e4e = pSp(opts).to(cfg.DEVICE).eval()
+
+    with open(cfg.STYLEGAN_PKL, "rb") as f:
+        G = legacy.load_network_pkl(f)["G_ema"].to(cfg.DEVICE).eval()
+
+    return e4e, G
+
+
+def build_loader(cfg: TrainV2Config, mapping_csv: str):
+    tfm = transforms.Compose(
+        [
+            transforms.Resize((cfg.IMG_SIZE, cfg.IMG_SIZE)),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
+        ]
+    )
+    ds = FamilyDataset(mapping_file_path=mapping_csv, transform=tfm, validate_data=True)
+    return DataLoader(ds, batch_size=cfg.BATCH_SIZE, shuffle=True, num_workers=cfg.NUM_WORKERS, drop_last=True)
+
+
+def parse_range(s: str):
+    a, b = s.split("-")
+    return (int(a), int(b))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="GeneX v2.0 Phase-1 training (S-space SplitFusion)")
+    parser.add_argument("--mapping_csv", type=str, default=TrainV2Config.MAPPING_CSV)
+    parser.add_argument("--out_dir", type=str, default=TrainV2Config.OUTPUT_DIR)
+    parser.add_argument("--epochs", type=int, default=TrainV2Config.EPOCHS)
+    parser.add_argument("--batch_size", type=int, default=TrainV2Config.BATCH_SIZE)
+    parser.add_argument("--lr", type=float, default=TrainV2Config.LR)
+    parser.add_argument("--split_coarse", type=str, default="0-4")
+    parser.add_argument("--split_medium", type=str, default="4-8")
+    parser.add_argument("--split_fine", type=str, default="8-18")
+    args = parser.parse_args()
+
+    cfg = TrainV2Config()
+    cfg.MAPPING_CSV = args.mapping_csv
+    cfg.OUTPUT_DIR = args.out_dir
+    cfg.EPOCHS = args.epochs
+    cfg.BATCH_SIZE = args.batch_size
+    cfg.LR = args.lr
+
+    os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
+
+    e4e, G = load_models(cfg)
+    loader = build_loader(cfg, cfg.MAPPING_CSV)
+
+    split = SplitSpec(
+        coarse_layers=parse_range(args.split_coarse),
+        medium_layers=parse_range(args.split_medium),
+        fine_layers=parse_range(args.split_fine),
+    )
+
+    # s_dims는 첫 배치에서 추출해 결정 (StyleGAN config 고정이라는 가정)
+    batch = next(iter(loader))
+    father_img, mother_img, child_img = batch
+    father_img = father_img.to(cfg.DEVICE)
+    mother_img = mother_img.to(cfg.DEVICE)
+    child_img = child_img.to(cfg.DEVICE)
+    with torch.no_grad():
+        _, w_f = e4e(father_img, randomize_noise=False, return_latents=True)
+        _, w_m = e4e(mother_img, randomize_noise=False, return_latents=True)
+        s_f = extract_s_code_from_ws(G, w_f)
+        s_m = extract_s_code_from_ws(G, w_m)
+    s_dims = s_f.dims
+
+    model = SplitFusionBlock(s_dims=s_dims, split=split).to(cfg.DEVICE).train()
+    optimizer = optim.Adam(model.parameters(), lr=cfg.LR, weight_decay=cfg.WEIGHT_DECAY)
+    mse = nn.MSELoss()
+
+    print("=" * 60)
+    print("GeneX v2.0 Phase-1 Training (S-space)")
+    print(f"- device: {cfg.DEVICE}")
+    print(f"- epochs: {cfg.EPOCHS}")
+    print(f"- batch: {cfg.BATCH_SIZE}")
+    print(f"- s_layers: {len(s_dims)}")
+    print(f"- s_flat_dim: {sum(s_dims)}")
+    print("=" * 60)
+
+    for epoch in range(cfg.EPOCHS):
+        running = 0.0
+        steps = 0
+        for father_img, mother_img, child_img in loader:
+            father_img = father_img.to(cfg.DEVICE)
+            mother_img = mother_img.to(cfg.DEVICE)
+            child_img = child_img.to(cfg.DEVICE)
+
+            with torch.no_grad():
+                _, w_f = e4e(father_img, randomize_noise=False, return_latents=True)
+                _, w_m = e4e(mother_img, randomize_noise=False, return_latents=True)
+                _, w_c = e4e(child_img, randomize_noise=False, return_latents=True)
+
+                s_f = extract_s_code_from_ws(G, w_f)
+                s_m = extract_s_code_from_ws(G, w_m)
+                s_c = extract_s_code_from_ws(G, w_c)
+
+            pred = model(s_f.flat, s_m.flat)
+            loss = mse(pred, s_c.flat)
+
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+            running += loss.item()
+            steps += 1
+
+        avg = running / max(1, steps)
+        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] s_mse={avg:.6f}")
+
+        # checkpoint
+        ckpt_path = os.path.join(cfg.OUTPUT_DIR, f"split_fusion_epoch_{epoch+1:03d}.pt")
+        torch.save(
+            {
+                "epoch": epoch + 1,
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "split": asdict(split),
+                "s_dims": s_dims,
+                "cfg": {k: str(getattr(cfg, k)) for k in dir(cfg) if k.isupper()},
+            },
+            ckpt_path,
+        )
+
+    print("[DONE] v2 Phase-1 training finished.")
+
+
+if __name__ == "__main__":
+    main()
+
+
