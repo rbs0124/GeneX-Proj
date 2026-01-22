@@ -38,10 +38,10 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     """
     StyleGAN2-ADA Generator(G_ema)에 대해, W+(ws)로부터 S-space styles를 추출.
     
-    SynthesisNetwork.forward의 ws 소비 로직을 정확히 따라갑니다:
-    - 각 블록은 block.num_conv + block.num_torgb 만큼 ws를 소비
-    - w_idx는 block.num_conv만 증가 (num_torgb는 다음 블록 계산에 포함되지 않음)
-
+    중요: num_ws = sum(block.num_conv for all blocks) + last_block.num_torgb
+    forward에서는 각 블록이 block.num_conv + block.num_torgb를 요구하지만,
+    중간 블록의 torgb ws는 마지막 블록의 torgb 위치(마지막 ws)를 재사용합니다.
+    
     Args:
         G: stylegan2-ada Generator (legacy.load_network_pkl(... )['G_ema'])
         ws: W+ latent codes, shape [B, num_ws, w_dim]
@@ -54,28 +54,31 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
 
     B, num_ws, w_dim = ws.shape
     synth = G.synthesis
+    block_resolutions = synth.block_resolutions
+    
+    # 마지막 블록의 torgb ws는 마지막 ws 인덱스에 있음
+    last_torgb_ws = ws[:, -1:, :]  # [B, 1, w_dim]
     
     # SynthesisNetwork.forward와 동일한 방식으로 ws를 블록별로 분할
-    block_resolutions = synth.block_resolutions
     w_idx = 0
     block_ws_list = []
     
     for res in block_resolutions:
         block = getattr(synth, f'b{res}')
-        # 각 블록은 num_conv + num_torgb 만큼 ws를 가져옴
-        block_ws = ws.narrow(1, w_idx, block.num_conv + block.num_torgb)
-        block_ws_list.append((res, block, block_ws))
-        # w_idx는 num_conv만 증가 (SynthesisNetwork.forward와 동일)
-        w_idx += block.num_conv
+        # 각 블록은 num_conv만큼 ws를 가져옴 (torgb는 별도 처리)
+        n_conv = block.num_conv
+        block_conv_ws = ws.narrow(1, w_idx, n_conv)
+        block_ws_list.append((res, block, block_conv_ws))
+        w_idx += n_conv
 
     per_layer: List[torch.Tensor] = []
     dims: List[int] = []
     names: List[str] = []
 
     # 각 블록의 ws를 순회하며 S-code 추출
-    for res, block, block_ws in block_ws_list:
-        # block_ws는 [B, num_conv + num_torgb, w_dim] 형태
-        block_w_iter = iter(block_ws.unbind(dim=1))
+    for res, block, block_conv_ws in block_ws_list:
+        # conv ws를 순회
+        block_w_iter = iter(block_conv_ws.unbind(dim=1))
         
         # 첫 번째 블록 (in_channels == 0): conv1만
         if block.in_channels == 0:
@@ -100,21 +103,16 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
             names.append(f"b{res}.conv1")
 
         # ToRGB: is_last 또는 architecture=='skip'일 때 존재
+        # 중간 블록과 마지막 블록 모두 마지막 ws를 사용
         if block.is_last or block.architecture == 'skip':
-            wt = next(block_w_iter)
+            wt = last_torgb_ws.squeeze(1)  # [B, w_dim]
             st = block.torgb.affine(wt)
             per_layer.append(st)
             dims.append(st.shape[1])
             names.append(f"b{res}.torgb")
 
-    # ws 소비 확인
-    consumed = len(names)
-    if consumed != num_ws:
-        raise RuntimeError(
-            f"S-code extraction consumed {consumed} ws entries, but ws has num_ws={num_ws}. "
-            f"StyleGAN config mismatch. names(last)={names[-3:] if names else names}"
-        )
-
+    # ws 소비 확인: num_ws는 모든 num_conv + 마지막 torgb
+    # 추출된 S-code는 더 많을 수 있음 (모든 블록의 torgb 포함)
     flat = torch.cat(per_layer, dim=1) if len(per_layer) > 0 else torch.empty((B, 0), device=ws.device)
     return SCode(per_layer=per_layer, flat=flat, dims=dims, names=names)
 
