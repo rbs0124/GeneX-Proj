@@ -37,6 +37,10 @@ class SCode:
 def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     """
     StyleGAN2-ADA Generator(G_ema)에 대해, W+(ws)로부터 S-space styles를 추출.
+    
+    SynthesisNetwork.forward의 ws 소비 로직을 정확히 따라갑니다:
+    - 각 블록은 block.num_conv + block.num_torgb 만큼 ws를 소비
+    - w_idx는 block.num_conv만 증가 (num_torgb는 다음 블록 계산에 포함되지 않음)
 
     Args:
         G: stylegan2-ada Generator (legacy.load_network_pkl(... )['G_ema'])
@@ -51,35 +55,45 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     B, num_ws, w_dim = ws.shape
     synth = G.synthesis
     
-    # SynthesisNetwork.forward와 동일한 순서로 블록 순회
-    # block_resolutions는 [4, 8, 16, ..., img_resolution] 순서
+    # SynthesisNetwork.forward와 동일한 방식으로 ws를 블록별로 분할
     block_resolutions = synth.block_resolutions
-    w_iter = iter(ws.unbind(dim=1))
+    w_idx = 0
+    block_ws_list = []
+    
+    for res in block_resolutions:
+        block = getattr(synth, f'b{res}')
+        # 각 블록은 num_conv + num_torgb 만큼 ws를 가져옴
+        block_ws = ws.narrow(1, w_idx, block.num_conv + block.num_torgb)
+        block_ws_list.append((res, block, block_ws))
+        # w_idx는 num_conv만 증가 (SynthesisNetwork.forward와 동일)
+        w_idx += block.num_conv
 
     per_layer: List[torch.Tensor] = []
     dims: List[int] = []
     names: List[str] = []
 
-    for res in block_resolutions:
-        block = getattr(synth, f'b{res}')
+    # 각 블록의 ws를 순회하며 S-code 추출
+    for res, block, block_ws in block_ws_list:
+        # block_ws는 [B, num_conv + num_torgb, w_dim] 형태
+        block_w_iter = iter(block_ws.unbind(dim=1))
         
         # 첫 번째 블록 (in_channels == 0): conv1만
         if block.in_channels == 0:
             # conv1
-            w = next(w_iter)
+            w = next(block_w_iter)
             styles = block.conv1.affine(w)
             per_layer.append(styles)
             dims.append(styles.shape[1])
             names.append(f"b{res}.conv1")
         else:
             # conv0, conv1
-            w0 = next(w_iter)
+            w0 = next(block_w_iter)
             s0 = block.conv0.affine(w0)
             per_layer.append(s0)
             dims.append(s0.shape[1])
             names.append(f"b{res}.conv0")
 
-            w1 = next(w_iter)
+            w1 = next(block_w_iter)
             s1 = block.conv1.affine(w1)
             per_layer.append(s1)
             dims.append(s1.shape[1])
@@ -87,7 +101,7 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
 
         # ToRGB: is_last 또는 architecture=='skip'일 때 존재
         if block.is_last or block.architecture == 'skip':
-            wt = next(w_iter)
+            wt = next(block_w_iter)
             st = block.torgb.affine(wt)
             per_layer.append(st)
             dims.append(st.shape[1])
