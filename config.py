@@ -110,9 +110,9 @@ class TrainingConfig:
     # 9. 빠른 테스트 모드 (Quick Test Mode)
     # ==========================================
     
-    QUICK_TEST_MODE = False           # True: 빠른 테스트, False: 본격 학습
+    QUICK_TEST_MODE = True            # True: 빠른 테스트, False: 본격 학습
     QUICK_TEST_MAX_SAMPLES = 1000     # 빠른 테스트 시 사용할 최대 샘플 수
-    QUICK_TEST_EPOCHS = 10            # 빠른 테스트 시 epoch 수
+    QUICK_TEST_EPOCHS = 25            # 빠른 테스트 시 epoch 수
     
     # ==========================================
     # 10. 검증 및 저장 설정

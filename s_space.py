@@ -33,23 +33,6 @@ class SCode:
     names: List[str]
 
 
-def _iter_synthesis_blocks(G) -> List[Tuple[str, torch.nn.Module]]:
-    """StyleGAN2-ADA SynthesisNetwork의 b4, b8, ... 블록을 해상도 순서로 반환."""
-    synth = G.synthesis
-    # 일반적으로 b4, b8, b16, ... 속성으로 존재
-    blocks: List[Tuple[int, str, torch.nn.Module]] = []
-    for attr in dir(synth):
-        if not attr.startswith("b"):
-            continue
-        res_str = attr[1:]
-        if not res_str.isdigit():
-            continue
-        res = int(res_str)
-        blocks.append((res, attr, getattr(synth, attr)))
-    blocks.sort(key=lambda x: x[0])
-    return [(name, block) for _, name, block in blocks]
-
-
 @torch.no_grad()
 def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     """
@@ -66,50 +49,53 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
         raise ValueError(f"ws must be [B, num_ws, w_dim], got shape={tuple(ws.shape)}")
 
     B, num_ws, w_dim = ws.shape
-    # SynthesisNetwork.forward에서 ws를 block 단위로 소비하는 것과 동일한 순서로 affine만 호출한다.
+    synth = G.synthesis
+    
+    # SynthesisNetwork.forward와 동일한 순서로 블록 순회
+    # block_resolutions는 [4, 8, 16, ..., img_resolution] 순서
+    block_resolutions = synth.block_resolutions
     w_iter = iter(ws.unbind(dim=1))
 
     per_layer: List[torch.Tensor] = []
     dims: List[int] = []
     names: List[str] = []
 
-    for block_name, block in _iter_synthesis_blocks(G):
-        # b4는 in_channels==0인 첫 블록인 경우가 일반적이며, forward에서는 conv1만 사용
-        if getattr(block, "in_channels", None) == 0:
+    for res in block_resolutions:
+        block = getattr(synth, f'b{res}')
+        
+        # 첫 번째 블록 (in_channels == 0): conv1만
+        if block.in_channels == 0:
             # conv1
             w = next(w_iter)
-            styles = block.conv1.affine(w)  # [B, in_channels]
+            styles = block.conv1.affine(w)
             per_layer.append(styles)
             dims.append(styles.shape[1])
-            names.append(f"{block_name}.conv1")
+            names.append(f"b{res}.conv1")
         else:
             # conv0, conv1
             w0 = next(w_iter)
             s0 = block.conv0.affine(w0)
             per_layer.append(s0)
             dims.append(s0.shape[1])
-            names.append(f"{block_name}.conv0")
+            names.append(f"b{res}.conv0")
 
             w1 = next(w_iter)
             s1 = block.conv1.affine(w1)
             per_layer.append(s1)
             dims.append(s1.shape[1])
-            names.append(f"{block_name}.conv1")
+            names.append(f"b{res}.conv1")
 
-        # ToRGB는 is_last 또는 architecture=='skip'일 때 존재하며 forward에서 항상 소비
-        if getattr(block, "is_last", False) or getattr(block, "architecture", None) == "skip":
+        # ToRGB: is_last 또는 architecture=='skip'일 때 존재
+        if block.is_last or block.architecture == 'skip':
             wt = next(w_iter)
-            st = block.torgb.affine(wt)  # weight_gain은 ToRGB.forward 내부에서 곱하지만, S-space로는 affine 출력 자체를 사용
+            st = block.torgb.affine(wt)
             per_layer.append(st)
             dims.append(st.shape[1])
-            names.append(f"{block_name}.torgb")
+            names.append(f"b{res}.torgb")
 
-    # ws 소비가 정확해야 한다 (일부 config에서 다를 수 있으므로 남은 ws가 있으면 경고)
-    # python iterator는 남은 개수를 쉽게 알 수 없으므로, 전체 소비량을 계산해서 맞는지 확인
+    # ws 소비 확인
     consumed = len(names)
     if consumed != num_ws:
-        # 일부 구성에서는 num_ws가 더 많을 수 있음 (예: additional inputs)
-        # 여기서는 학습/추론 전에 문제를 빨리 드러내기 위해 예외를 발생시킨다.
         raise RuntimeError(
             f"S-code extraction consumed {consumed} ws entries, but ws has num_ws={num_ws}. "
             f"StyleGAN config mismatch. names(last)={names[-3:] if names else names}"
