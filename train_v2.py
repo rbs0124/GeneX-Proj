@@ -42,8 +42,8 @@ class TrainV2Config:
 
     # data
     IMG_SIZE = 256
-    BATCH_SIZE = 2
-    NUM_WORKERS = 2
+    BATCH_SIZE = 16  # A100 80GB: 큰 배치 사이즈 사용 (기본값, --batch_size로 오버라이드 가능)
+    NUM_WORKERS = 4  # A100: 더 많은 워커 사용 가능
 
     # train
     EPOCHS = 10
