@@ -36,11 +36,8 @@ class SCode:
 @torch.no_grad()
 def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     """
-    StyleGAN2-ADA Generator(G_ema)에 대해, W+(ws)로부터 S-space styles를 추출.
-    
-    중요: num_ws = sum(block.num_conv for all blocks) + last_block.num_torgb
-    forward에서는 각 블록이 block.num_conv + block.num_torgb를 요구하지만,
-    중간 블록의 torgb ws는 마지막 블록의 torgb 위치(마지막 ws)를 재사용합니다.
+    StyleGAN2 Generator와 W+ 코드를 받아 S-code(Style)를 추출합니다.
+    버그 수정: W+ 인덱스 밀림 현상 해결 (ToRGB가 w_iter를 소비하도록 변경)
     
     Args:
         G: stylegan2-ada Generator (legacy.load_network_pkl(... )['G_ema'])
@@ -56,64 +53,50 @@ def extract_s_code_from_ws(G, ws: torch.Tensor) -> SCode:
     synth = G.synthesis
     block_resolutions = synth.block_resolutions
     
-    # 마지막 블록의 torgb ws는 마지막 ws 인덱스에 있음
-    last_torgb_ws = ws[:, -1:, :]  # [B, 1, w_dim]
+    # ws를 리스트로 변환 (순차 소비를 위해)
+    # ws.unbind(dim=1) -> list of [B, 512]
+    w_iter = iter(ws.unbind(dim=1))
     
-    # SynthesisNetwork.forward와 동일한 방식으로 ws를 블록별로 분할
-    w_idx = 0
-    block_ws_list = []
-    
-    for res in block_resolutions:
-        block = getattr(synth, f'b{res}')
-        # 각 블록은 num_conv만큼 ws를 가져옴 (torgb는 별도 처리)
-        n_conv = block.num_conv
-        block_conv_ws = ws.narrow(1, w_idx, n_conv)
-        block_ws_list.append((res, block, block_conv_ws))
-        w_idx += n_conv
-
     per_layer: List[torch.Tensor] = []
     dims: List[int] = []
     names: List[str] = []
-
-    # 각 블록의 ws를 순회하며 S-code 추출
-    for res, block, block_conv_ws in block_ws_list:
-        # conv ws를 순회
-        block_w_iter = iter(block_conv_ws.unbind(dim=1))
+    
+    # Generator의 해상도별 블록 순회 (4, 8, ..., 1024)
+    # G.synthesis.block_resolutions는 [4, 8, ... 1024] 순서임이 보장됨
+    for res in block_resolutions:
+        block = getattr(synth, f'b{res}')
         
-        # 첫 번째 블록 (in_channels == 0): conv1만
-        if block.in_channels == 0:
-            # conv1
-            w = next(block_w_iter)
-            styles = block.conv1.affine(w)
-            per_layer.append(styles)
-            dims.append(styles.shape[1])
-            names.append(f"b{res}.conv1")
-        else:
-            # conv0, conv1
-            w0 = next(block_w_iter)
-            s0 = block.conv0.affine(w0)
-            per_layer.append(s0)
-            dims.append(s0.shape[1])
+        # --- Conv0 (해상도 4x4에는 없음) ---
+        if res > 4:
+            w = next(w_iter)
+            # affine 레이어 통과 (Modulation Weight 추출)
+            s = block.conv0.affine(w)
+            per_layer.append(s)
+            dims.append(s.shape[1])
             names.append(f"b{res}.conv0")
-
-            w1 = next(block_w_iter)
-            s1 = block.conv1.affine(w1)
-            per_layer.append(s1)
-            dims.append(s1.shape[1])
-            names.append(f"b{res}.conv1")
-
-        # ToRGB: is_last 또는 architecture=='skip'일 때 존재
-        # 중간 블록과 마지막 블록 모두 마지막 ws를 사용
-        if block.is_last or block.architecture == 'skip':
-            wt = last_torgb_ws.squeeze(1)  # [B, w_dim]
-            st = block.torgb.affine(wt)
-            per_layer.append(st)
-            dims.append(st.shape[1])
+            
+        # --- Conv1 (모든 해상도에 있음) ---
+        w = next(w_iter)
+        s = block.conv1.affine(w)
+        per_layer.append(s)
+        dims.append(s.shape[1])
+        names.append(f"b{res}.conv1")
+        
+        # --- ToRGB (FFHQ는 'skip' 구조이므로 모든 블록에 존재) ---
+        # 기존 코드의 버그: 여기서 next(w_iter)를 안 하고 이상한 값을 썼음
+        if getattr(block, 'is_last', False) or getattr(block, 'architecture', None) == 'skip':
+            w = next(w_iter)  # <--- [중요] 여기서 w를 소비해야 밀리지 않음!
+            s = block.torgb.affine(w)
+            
+            # 주의: ToRGB는 networks.py에서 weight_gain을 곱하므로, 
+            # 여기서는 'raw affine output'만 가져가면 됨.
+            per_layer.append(s)
+            dims.append(s.shape[1])
             names.append(f"b{res}.torgb")
 
-    # ws 소비 확인: num_ws는 모든 num_conv + 마지막 torgb
-    # 추출된 S-code는 더 많을 수 있음 (모든 블록의 torgb 포함)
+    # Flatten
     flat = torch.cat(per_layer, dim=1) if len(per_layer) > 0 else torch.empty((B, 0), device=ws.device)
+    
     return SCode(per_layer=per_layer, flat=flat, dims=dims, names=names)
 
 

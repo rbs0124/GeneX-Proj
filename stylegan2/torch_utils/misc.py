@@ -78,6 +78,8 @@ class suppress_tracer_warnings(warnings.catch_warnings):
 # Performs symbolic assertion when used in torch.jit.trace().
 
 def assert_shape(tensor, ref_shape):
+    if tensor is None:
+        raise AssertionError(f'Tensor is None, expected shape {ref_shape}')
     if tensor.ndim != len(ref_shape):
         raise AssertionError(f'Wrong number of dimensions: got {tensor.ndim}, expected {len(ref_shape)}')
     for idx, (size, ref_size) in enumerate(zip(tensor.shape, ref_shape)):

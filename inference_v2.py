@@ -26,9 +26,21 @@ sys.path.append("stylegan2")
 
 from e4e.models.psp import pSp
 from stylegan2 import legacy
+from stylegan2.training.networks import Generator  # 우리가 수정한 로컬 networks.py의 클래스
 
 from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
+
+
+def group_s_code_by_blocks(G, s_code_per_layer):
+    """
+    per_layer S-code 리스트를 SynthesisNetwork가 기대하는 블록별 그룹으로 변환.
+    
+    extract_s_code_from_ws가 반환하는 per_layer는 이미 블록 순서대로 정렬되어 있으므로,
+    그대로 사용하면 됩니다. (이 함수는 실제로는 pass-through)
+    """
+    # per_layer는 이미 올바른 순서로 되어 있음 (conv0, conv1, torgb 순서)
+    return s_code_per_layer
 
 
 class ConfigV2:
@@ -39,16 +51,41 @@ class ConfigV2:
 
 
 def load_models(cfg: ConfigV2):
+    print("  - Loading e4e encoder...")
     ckpt = torch.load(cfg.E4E_CHECKPOINT_PATH, map_location="cpu")
     opts = ckpt["opts"]
     opts["checkpoint_path"] = cfg.E4E_CHECKPOINT_PATH
     opts = argparse.Namespace(**opts)
     e4e_encoder = pSp(opts).to(cfg.DEVICE).eval()
 
+    print("  - Loading StyleGAN2 generator...")
     with open(cfg.STYLEGAN2_CHECKPOINT_PATH, "rb") as f:
-        G = legacy.load_network_pkl(f)["G_ema"].to(cfg.DEVICE).eval()
+        # 1. 일단 pickle에서 원본 모델을 로드 (가중치 추출용)
+        # pickle 코드는 수정된 forward를 모르므로 'old_G'라고 부릅니다.
+        old_G = legacy.load_network_pkl(f)["G_ema"].to(cfg.DEVICE)
+    
+    # 2. 우리가 수정한 networks.py의 Generator로 'new_G' 생성
+    # FFHQ 설정에 맞는 파라미터로 초기화합니다.
+    print("  - Constructing new Generator from local networks.py...")
+    new_G = Generator(
+        z_dim=old_G.z_dim,
+        c_dim=old_G.c_dim,
+        w_dim=old_G.w_dim,
+        img_resolution=old_G.img_resolution,
+        img_channels=old_G.img_channels,
+        # FFHQ 기본 설정 (channel_base=32768, channel_max=512)은 networks.py 기본값과 일치
+    ).to(cfg.DEVICE).eval()
 
-    return e4e_encoder, G
+    # 3. 가중치 이식 (State Dict Copy)
+    # 껍데기는 우리가 만든 '수정된 코드', 내용은 '학습된 FFHQ 가중치'가 됩니다.
+    new_G.load_state_dict(old_G.state_dict())
+    
+    print("  - [Success] Weights transferred to the modified Generator!")
+    
+    # old_G는 이제 필요 없으므로 삭제 (메모리 절약)
+    del old_G
+    
+    return e4e_encoder, new_G
 
 
 def load_image(path: str, cfg: ConfigV2):
@@ -68,19 +105,56 @@ def main():
     parser = argparse.ArgumentParser(description="GeneX v2.0 inference (W+ -> S -> SplitFusion)")
     parser.add_argument("--father_path", type=str, required=True)
     parser.add_argument("--mother_path", type=str, required=True)
-    parser.add_argument("--dump_dir", type=str, required=True, help="S-code dump output directory")
+    parser.add_argument("--checkpoint", type=str, required=True, help="학습된 SplitFusionBlock 체크포인트 경로")
+    parser.add_argument("--dump_dir", type=str, default=None, help="S-code dump output directory (선택)")
     parser.add_argument("--out_image", type=str, default=None, help="생성된 자녀 이미지 저장 경로 (선택)")
     parser.add_argument("--sanity_recon_dir", type=str, default=None, help="부모 S-code로 재합성한 이미지 저장 폴더 (선택)")
-    parser.add_argument("--split_coarse", type=str, default="0-4", help="coarse layer range (start-end_exclusive)")
-    parser.add_argument("--split_medium", type=str, default="4-8", help="medium layer range (start-end_exclusive)")
-    parser.add_argument("--split_fine", type=str, default="8-18", help="fine layer range (start-end_exclusive)")
     args = parser.parse_args()
 
     cfg = ConfigV2()
-    os.makedirs(args.dump_dir, exist_ok=True)
+    if args.dump_dir:
+        os.makedirs(args.dump_dir, exist_ok=True)
 
+    print("=" * 60)
+    print("GeneX v2.0 Inference")
+    print("=" * 60)
+
+    # 모델 로드
+    print("[1/4] 사전 학습된 모델 로딩 중...")
     e4e, G = load_models(cfg)
+    print("[OK] e4e & StyleGAN2 로드 완료")
 
+    # 체크포인트 로드
+    print(f"[2/4] SplitFusionBlock 체크포인트 로딩 중: {args.checkpoint}")
+    ckpt = torch.load(args.checkpoint, map_location="cpu")
+    
+    # 체크포인트에서 split과 s_dims 추출
+    if "split" in ckpt:
+        split_dict = ckpt["split"]
+        split = SplitSpec(
+            coarse_layers=tuple(split_dict["coarse_layers"]),
+            medium_layers=tuple(split_dict["medium_layers"]),
+            fine_layers=tuple(split_dict["fine_layers"]),
+        )
+    else:
+        # 기본값 사용 (체크포인트에 없을 경우)
+        split = SplitSpec()
+        print("⚠️  체크포인트에 split 정보가 없어 기본값을 사용합니다.")
+    
+    s_dims = ckpt.get("s_dims", None)
+    if s_dims is None:
+        raise ValueError("체크포인트에 s_dims가 없습니다. 체크포인트 파일을 확인해주세요.")
+    
+    # 모델 생성 및 가중치 로드
+    fusion = SplitFusionBlock(s_dims=s_dims, split=split).to(cfg.DEVICE).eval()
+    fusion.load_state_dict(ckpt["model_state_dict"])
+    epoch = ckpt.get("epoch", "N/A")
+    print(f"[OK] SplitFusionBlock 로드 완료 (Epoch: {epoch})")
+    print(f"  - s_dims: {len(s_dims)} layers, total_dim: {sum(s_dims)}")
+    print(f"  - split: coarse={split.coarse_layers}, medium={split.medium_layers}, fine={split.fine_layers}")
+
+    # 이미지 로드 및 인코딩
+    print(f"[3/4] 부모 이미지 인코딩 중...")
     father = load_image(args.father_path, cfg)
     mother = load_image(args.mother_path, cfg)
 
@@ -90,29 +164,55 @@ def main():
 
         s_f = extract_s_code_from_ws(G, w_f)
         s_m = extract_s_code_from_ws(G, w_m)
+    print("[OK] W+ -> S 변환 완료")
 
-    # split spec 파싱
-    def parse_range(s: str):
-        a, b = s.split("-")
-        return (int(a), int(b))
-
-    split = SplitSpec(
-        coarse_layers=parse_range(args.split_coarse),
-        medium_layers=parse_range(args.split_medium),
-        fine_layers=parse_range(args.split_fine),
-    )
-
-    fusion = SplitFusionBlock(s_dims=s_f.dims, split=split).to(cfg.DEVICE).eval()
+    # 자녀 S-code 예측
+    print(f"[4/4] 자녀 S-code 예측 중...")
     with torch.no_grad():
         s_child_flat = fusion(s_f.flat, s_m.flat)  # [1, D]
+    print("[OK] 자녀 S-code 예측 완료")
 
     # --- (NEW) Sanity Check: 부모 S-code 주입으로 재합성 ---
     # 성공하면, "S 추출 -> S 주입"이 일관되게 동작하는지 확인 가능
     if args.sanity_recon_dir is not None:
         os.makedirs(args.sanity_recon_dir, exist_ok=True)
         with torch.no_grad():
-            father_recon = G.synthesis(ws=None, styles=s_f.per_layer, noise_mode="const")
-            mother_recon = G.synthesis(ws=None, styles=s_m.per_layer, noise_mode="const")
+            # per_layer를 블록별로 그룹화
+            s_f_grouped = group_s_code_by_blocks(G, s_f.per_layer)
+            s_m_grouped = group_s_code_by_blocks(G, s_m.per_layer)
+            # 디버깅: None 체크
+            print(f"[DEBUG] s_f.per_layer length: {len(s_f.per_layer)}")
+            print(f"[DEBUG] s_f.per_layer types: {[type(s).__name__ for s in s_f.per_layer[:3]]}")
+            print(f"[DEBUG] s_f.per_layer shapes: {[s.shape if s is not None else None for s in s_f.per_layer[:3]]}")
+            s_f_grouped = group_s_code_by_blocks(G, s_f.per_layer)
+            print(f"[DEBUG] s_f_grouped length: {len(s_f_grouped)}")
+            print(f"[DEBUG] s_f_grouped is None: {s_f_grouped is None}")
+            if s_f_grouped is not None:
+                print(f"[DEBUG] s_f_grouped types: {[type(s).__name__ for s in s_f_grouped[:3]]}")
+                print(f"[DEBUG] s_f_grouped shapes: {[s.shape if s is not None else None for s in s_f_grouped[:3]]}")
+                for i, s in enumerate(s_f_grouped):
+                    if s is None:
+                        print(f"⚠️  Warning: s_f_grouped[{i}] is None")
+            print(f"[DEBUG] G type: {type(G).__name__}")
+            print(f"[DEBUG] G.synthesis type: {type(G.synthesis).__name__}")
+            print(f"[DEBUG] G.synthesis.__class__.__name__: {G.synthesis.__class__.__name__}")
+            print(f"[DEBUG] G.synthesis.__class__.__module__: {G.synthesis.__class__.__module__}")
+            print(f"[DEBUG] hasattr(G.synthesis, 'forward'): {hasattr(G.synthesis, 'forward')}")
+            if hasattr(G.synthesis, 'forward'):
+                print(f"[DEBUG] G.synthesis.forward: {G.synthesis.forward}")
+            print(f"[DEBUG] Calling G.synthesis(ws=None, styles=s_f_grouped)")
+            print(f"[DEBUG] s_f_grouped type: {type(s_f_grouped)}, length: {len(s_f_grouped) if isinstance(s_f_grouped, (list, tuple)) else 'N/A'}")
+            print(f"[DEBUG] Trying direct forward call...")
+            try:
+                # 직접 forward 호출 테스트
+                father_recon = G.synthesis.forward(ws=None, styles=s_f_grouped)
+            except Exception as e:
+                print(f"[DEBUG] Exception type: {type(e).__name__}")
+                print(f"[DEBUG] Exception message: {str(e)}")
+                import traceback
+                traceback.print_exc()
+                raise
+            mother_recon = G.synthesis(ws=None, styles=s_m_grouped)
             # [-1,1] -> [0,1]
             father_recon = (father_recon.clamp(-1, 1) + 1) / 2
             mother_recon = (mother_recon.clamp(-1, 1) + 1) / 2
@@ -124,30 +224,33 @@ def main():
     child_img = None
     if args.out_image is not None:
         s_child_list = unflatten_s_code(s_child_flat, s_f.dims)
+        # per_layer를 블록별로 그룹화
+        s_child_grouped = group_s_code_by_blocks(G, s_child_list)
         with torch.no_grad():
-            child_img = G.synthesis(ws=None, styles=s_child_list, noise_mode="const")
+            child_img = G.synthesis(ws=None, styles=s_child_grouped)
             child_img = (child_img.clamp(-1, 1) + 1) / 2
             from torchvision.utils import save_image
             os.makedirs(os.path.dirname(args.out_image), exist_ok=True)
             save_image(child_img, args.out_image)
 
-    # dump
-    torch.save(
-        {
-            "father_path": args.father_path,
-            "mother_path": args.mother_path,
-            "s_names": s_f.names,
-            "s_dims": s_f.dims,
-            "s_father_flat": s_f.flat.detach().cpu(),
-            "s_mother_flat": s_m.flat.detach().cpu(),
-            "s_child_pred_flat": s_child_flat.detach().cpu(),
-        },
-        os.path.join(args.dump_dir, "s_dump.pt"),
-    )
+    # dump (선택적)
+    if args.dump_dir:
+        torch.save(
+            {
+                "father_path": args.father_path,
+                "mother_path": args.mother_path,
+                "s_names": s_f.names,
+                "s_dims": s_f.dims,
+                "s_father_flat": s_f.flat.detach().cpu(),
+                "s_mother_flat": s_m.flat.detach().cpu(),
+                "s_child_pred_flat": s_child_flat.detach().cpu(),
+            },
+            os.path.join(args.dump_dir, "s_dump.pt"),
+        )
+        print(f"[OK] S-code dump 저장: {os.path.join(args.dump_dir, 's_dump.pt')}")
 
     print("=" * 60)
-    print("[OK] W+ -> S 추출 및 S-child 예측 완료")
-    print(f"- dump: {os.path.join(args.dump_dir, 's_dump.pt')}")
+    print("[완료] GeneX v2.0 추론 완료!")
     print(f"- num_s_layers: {len(s_f.dims)}")
     print(f"- s_flat_dim: {s_f.flat.shape[1]}")
     if args.sanity_recon_dir is not None:

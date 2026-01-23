@@ -286,7 +286,10 @@ class SynthesisLayer(torch.nn.Module):
     def forward(self, x, w=None, styles=None, noise_mode='random', fused_modconv=True, gain=1):
         assert noise_mode in ['random', 'const', 'none']
         in_resolution = self.resolution // self.up
-        misc.assert_shape(x, [None, self.weight.shape[1], in_resolution, in_resolution])
+        if x is not None:
+            misc.assert_shape(x, [None, self.weight.shape[1], in_resolution, in_resolution])
+        else:
+            raise ValueError("x cannot be None in SynthesisLayer.forward")
         # 기본 경로: w -> affine(w) -> styles
         # v2 경로: 외부에서 styles(S-space)를 주입하면 affine을 건너뜀
         if styles is None:
@@ -326,6 +329,8 @@ class ToRGBLayer(torch.nn.Module):
     def forward(self, x, w=None, styles=None, fused_modconv=True):
         # 기본 경로: w -> affine(w) -> styles
         # v2 경로: 외부에서 styles(S-space)를 주입하면 affine을 건너뜀
+        if x is None:
+            raise ValueError("x cannot be None in ToRGBLayer.forward")
         if styles is None:
             assert w is not None, "Either w or styles must be provided"
             styles = self.affine(w)
@@ -416,8 +421,11 @@ class SynthesisBlock(torch.nn.Module):
             x = self.const.to(dtype=dtype, memory_format=memory_format)
             x = x.unsqueeze(0).repeat([batch_size, 1, 1, 1])
         else:
-            misc.assert_shape(x, [None, self.in_channels, self.resolution // 2, self.resolution // 2])
-            x = x.to(dtype=dtype, memory_format=memory_format)
+            if x is not None:
+                misc.assert_shape(x, [None, self.in_channels, self.resolution // 2, self.resolution // 2])
+                x = x.to(dtype=dtype, memory_format=memory_format)
+            else:
+                raise ValueError(f"x is None but in_channels={self.in_channels} > 0")
 
         # Main layers.
         if self.in_channels == 0:
@@ -501,7 +509,22 @@ class SynthesisNetwork(torch.nn.Module):
           - styles는 self.num_ws 길이의 리스트이며, 각 원소는 [B, in_channels] 텐서
           - 블록별로 (num_conv + num_torgb)만큼 순서대로 소비
         """
-        if styles is None:
+        # 디버깅: 항상 출력
+        print(f"[DEBUG SynthesisNetwork.forward] ENTERED")
+        print(f"[DEBUG SynthesisNetwork.forward] ws is None: {ws is None}")
+        print(f"[DEBUG SynthesisNetwork.forward] styles is None: {styles is None}")
+        if styles is not None:
+            print(f"[DEBUG SynthesisNetwork.forward] styles type: {type(styles)}, length: {len(styles) if isinstance(styles, (list, tuple)) else 'N/A'}")
+        
+        # 디버깅: styles 상태 확인
+        styles_is_none = styles is None
+        styles_is_empty = isinstance(styles, (list, tuple)) and len(styles) == 0
+        use_ws_path = styles_is_none or styles_is_empty
+        print(f"[DEBUG SynthesisNetwork.forward] styles_is_none: {styles_is_none}, styles_is_empty: {styles_is_empty}, use_ws_path: {use_ws_path}")
+        
+        if use_ws_path:
+            if ws is None:
+                raise ValueError("ws cannot be None when styles is not provided")
             block_ws = []
             with torch.autograd.profiler.record_function('split_ws'):
                 misc.assert_shape(ws, [None, self.num_ws, self.w_dim])
@@ -520,7 +543,12 @@ class SynthesisNetwork(torch.nn.Module):
 
         # S-space injection 경로
         assert isinstance(styles, (list, tuple)), "styles must be a list/tuple"
-        assert len(styles) == self.num_ws, f"styles length mismatch: expected {self.num_ws}, got {len(styles)}"
+        # 실제 필요한 스타일 수 계산: 각 블록이 (num_conv + num_torgb)만큼 소비
+        total_styles_needed = 0
+        for res in self.block_resolutions:
+            block = getattr(self, f'b{res}')
+            total_styles_needed += block.num_conv + block.num_torgb
+        assert len(styles) == total_styles_needed, f"styles length mismatch: expected {total_styles_needed}, got {len(styles)}"
         s_idx = 0
         x = img = None
         for res in self.block_resolutions:
