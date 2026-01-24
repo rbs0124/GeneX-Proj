@@ -201,9 +201,9 @@ if torch.cuda.is_available():
         print("⚠️ 기타 GPU - 배치 크기 2 권장")
 
 # ========== [4단계] 데이터셋 경로 확인 ==========
-%cd /content/GeneX-Proj
-import os
-print("현재 디렉토리:", os.getcwd())
+import os  # os는 여기서 한 번만 import
+
+print("\n현재 디렉토리:", os.getcwd())
 print("data 폴더 존재:", os.path.exists('data'))
 if os.path.exists('data'):
     print("data 폴더 내용:", os.listdir('data'))
@@ -217,10 +217,7 @@ if os.path.exists('pretrained_models'):
     print("StyleGAN 모델 존재:", os.path.exists('pretrained_models/ffhq.pkl'))
 
 # ========== [5단계] 학습 또는 평가/추론 선택 ==========
-%cd /content/GeneX-Proj
-
-# 체크포인트 확인
-import os
+# 체크포인트 확인 (os는 이미 [4단계]에서 import됨)
 has_checkpoints = os.path.exists('checkpoints_v2') and len([f for f in os.listdir('checkpoints_v2') if f.endswith('.pt')]) > 0
 
 if has_checkpoints:
@@ -251,8 +248,6 @@ else:
 # !python train_v2.py --epochs 20 --batch_size 16 --lr 1e-4 --out_dir ./checkpoints_v2
 
 # ========== [6단계] 평가 실행 (체크포인트가 있을 때) ==========
-%cd /content/GeneX-Proj
-
 # 평가 실행 (100개 샘플만 테스트)
 # 참고: facenet-pytorch와 lpips는 이미 [3단계]에서 설치되었습니다
 !python evaluate_v2.py \
