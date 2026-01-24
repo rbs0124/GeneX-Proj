@@ -51,6 +51,7 @@ class TrainV2Config:
     LR = 1e-4
     WEIGHT_DECAY = 0.0
     ID_LOSS_WEIGHT = 0.5  # ID Loss (Cosine Similarity) 가중치
+    EARLY_STOP_PATIENCE = 7  # 조기 종료 patience (N epoch 동안 개선 없으면 종료)
 
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -97,6 +98,8 @@ def main():
     parser.add_argument("--split_fine", type=str, default="8-18")
     parser.add_argument("--id_loss_weight", type=float, default=TrainV2Config.ID_LOSS_WEIGHT,
                         help="ID Loss (Cosine Similarity) 가중치 (기본: 0.5)")
+    parser.add_argument("--early_stop_patience", type=int, default=TrainV2Config.EARLY_STOP_PATIENCE,
+                        help="조기 종료 patience (N epoch 동안 개선 없으면 종료, 기본: 7)")
     args = parser.parse_args()
 
     cfg = TrainV2Config()
@@ -106,6 +109,7 @@ def main():
     cfg.BATCH_SIZE = args.batch_size
     cfg.LR = args.lr
     cfg.ID_LOSS_WEIGHT = args.id_loss_weight
+    cfg.EARLY_STOP_PATIENCE = args.early_stop_patience
 
     os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
 
@@ -143,7 +147,12 @@ def main():
     print(f"- s_layers: {len(s_dims)}")
     print(f"- s_flat_dim: {sum(s_dims)}")
     print(f"- ID Loss weight: {cfg.ID_LOSS_WEIGHT}")
+    print(f"- Early stop patience: {cfg.EARLY_STOP_PATIENCE}")
     print("=" * 60)
+
+    # 조기 종료 관련 변수
+    best_loss = float('inf')
+    patience_counter = 0
 
     for epoch in range(cfg.EPOCHS):
         running = 0.0
@@ -184,9 +193,33 @@ def main():
             steps += 1
 
         avg = running / max(1, steps)
-        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] total_loss={avg:.6f} (mse + {cfg.ID_LOSS_WEIGHT}*cos)")
+        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] total_loss={avg:.6f} (mse + {cfg.ID_LOSS_WEIGHT}*cos)", end="")
+        
+        # 베스트 모델 저장 및 조기 종료 체크
+        if avg < best_loss:
+            best_loss = avg
+            patience_counter = 0
+            # 베스트 모델 저장
+            best_ckpt_path = os.path.join(cfg.OUTPUT_DIR, "split_fusion_best.pt")
+            torch.save(
+                {
+                    "epoch": epoch + 1,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "split": asdict(split),
+                    "s_dims": s_dims,
+                    "best_loss": best_loss,
+                    "patience_counter": patience_counter,
+                    "cfg": {k: str(getattr(cfg, k)) for k in dir(cfg) if k.isupper()},
+                },
+                best_ckpt_path,
+            )
+            print(f" [BEST] patience={patience_counter}/{cfg.EARLY_STOP_PATIENCE}")
+        else:
+            patience_counter += 1
+            print(f" [patience={patience_counter}/{cfg.EARLY_STOP_PATIENCE}]")
 
-        # checkpoint
+        # 주기적 체크포인트 저장 (모든 epoch마다)
         ckpt_path = os.path.join(cfg.OUTPUT_DIR, f"split_fusion_epoch_{epoch+1:03d}.pt")
         torch.save(
             {
@@ -195,12 +228,26 @@ def main():
                 "optimizer_state_dict": optimizer.state_dict(),
                 "split": asdict(split),
                 "s_dims": s_dims,
+                "best_loss": best_loss,
+                "patience_counter": patience_counter,
                 "cfg": {k: str(getattr(cfg, k)) for k in dir(cfg) if k.isupper()},
             },
             ckpt_path,
         )
 
+        # 조기 종료 체크
+        if patience_counter >= cfg.EARLY_STOP_PATIENCE:
+            print(f"\n{'='*60}")
+            print(f"조기 종료: {cfg.EARLY_STOP_PATIENCE} epoch 동안 개선 없음")
+            print(f"베스트 Loss: {best_loss:.6f} (Epoch {epoch+1 - patience_counter})")
+            print(f"{'='*60}")
+            break
+
+    print("\n" + "="*60)
     print("[DONE] v2 Phase-1 training finished.")
+    print(f"베스트 Loss: {best_loss:.6f}")
+    print(f"총 학습 Epoch: {epoch+1}/{cfg.EPOCHS}")
+    print("="*60)
 
 
 if __name__ == "__main__":
