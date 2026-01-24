@@ -19,6 +19,7 @@ from dataclasses import asdict
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader
 from torchvision import transforms
@@ -49,6 +50,7 @@ class TrainV2Config:
     EPOCHS = 10
     LR = 1e-4
     WEIGHT_DECAY = 0.0
+    ID_LOSS_WEIGHT = 0.5  # ID Loss (Cosine Similarity) 가중치
 
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -93,6 +95,8 @@ def main():
     parser.add_argument("--split_coarse", type=str, default="0-4")
     parser.add_argument("--split_medium", type=str, default="4-8")
     parser.add_argument("--split_fine", type=str, default="8-18")
+    parser.add_argument("--id_loss_weight", type=float, default=TrainV2Config.ID_LOSS_WEIGHT,
+                        help="ID Loss (Cosine Similarity) 가중치 (기본: 0.5)")
     args = parser.parse_args()
 
     cfg = TrainV2Config()
@@ -101,6 +105,7 @@ def main():
     cfg.EPOCHS = args.epochs
     cfg.BATCH_SIZE = args.batch_size
     cfg.LR = args.lr
+    cfg.ID_LOSS_WEIGHT = args.id_loss_weight
 
     os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
 
@@ -137,6 +142,7 @@ def main():
     print(f"- batch: {cfg.BATCH_SIZE}")
     print(f"- s_layers: {len(s_dims)}")
     print(f"- s_flat_dim: {sum(s_dims)}")
+    print(f"- ID Loss weight: {cfg.ID_LOSS_WEIGHT}")
     print("=" * 60)
 
     for epoch in range(cfg.EPOCHS):
@@ -157,17 +163,28 @@ def main():
                 s_c = extract_s_code_from_ws(G, w_c)
 
             pred = model(s_f.flat, s_m.flat)
-            loss = mse(pred, s_c.flat)
+            
+            # 1. 기존 MSE Loss (S-space 벡터 회귀)
+            loss_mse = mse(pred, s_c.flat)
+            
+            # 2. ID Loss: Cosine Similarity 기반 (벡터 방향성 일치 유도)
+            # Cosine Similarity는 [-1, 1] 범위이므로, 1에서 빼서 Loss로 변환
+            # pred와 s_c.flat의 평균 Cosine Similarity를 최대화 (Loss는 최소화)
+            cos_sim = F.cosine_similarity(pred, s_c.flat, dim=1)  # [batch_size]
+            loss_cos = 1 - cos_sim.mean()  # [0, 2] 범위, 0에 가까울수록 좋음
+            
+            # 3. 최종 Loss 합산
+            total_loss = loss_mse + cfg.ID_LOSS_WEIGHT * loss_cos
 
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()
+            total_loss.backward()
             optimizer.step()
 
-            running += loss.item()
+            running += total_loss.item()
             steps += 1
 
         avg = running / max(1, steps)
-        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] s_mse={avg:.6f}")
+        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] total_loss={avg:.6f} (mse + {cfg.ID_LOSS_WEIGHT}*cos)")
 
         # checkpoint
         ckpt_path = os.path.join(cfg.OUTPUT_DIR, f"split_fusion_epoch_{epoch+1:03d}.pt")
