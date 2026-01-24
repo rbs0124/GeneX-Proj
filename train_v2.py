@@ -23,6 +23,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader
 from torchvision import transforms
+from tqdm import tqdm
 
 sys.path.append("stylegan2")
 
@@ -154,10 +155,18 @@ def main():
     best_loss = float('inf')
     patience_counter = 0
 
-    for epoch in range(cfg.EPOCHS):
+    # Epoch 진행도 바
+    epoch_pbar = tqdm(range(cfg.EPOCHS), desc="Training", unit="epoch", position=0, leave=True)
+    
+    for epoch in epoch_pbar:
         running = 0.0
         steps = 0
-        for father_img, mother_img, child_img in loader:
+        
+        # 배치 진행도 바 (각 epoch마다 새로 생성)
+        batch_pbar = tqdm(loader, desc=f"Epoch {epoch+1:03d}/{cfg.EPOCHS}", 
+                       unit="batch", position=1, leave=False, ncols=100)
+        
+        for father_img, mother_img, child_img in batch_pbar:
             father_img = father_img.to(cfg.DEVICE)
             mother_img = mother_img.to(cfg.DEVICE)
             child_img = child_img.to(cfg.DEVICE)
@@ -191,9 +200,27 @@ def main():
 
             running += total_loss.item()
             steps += 1
-
+            
+            # 배치 진행도 바 업데이트 (실시간 Loss 표시)
+            current_avg = running / steps
+            batch_pbar.set_postfix({
+                'loss': f'{current_avg:.6f}',
+                'mse': f'{loss_mse.item():.6f}',
+                'cos': f'{loss_cos.item():.6f}'
+            })
+        
+        # 배치 진행도 바 종료
+        batch_pbar.close()
+        
         avg = running / max(1, steps)
-        print(f"[Epoch {epoch+1:03d}/{cfg.EPOCHS:03d}] total_loss={avg:.6f} (mse + {cfg.ID_LOSS_WEIGHT}*cos)", end="")
+        
+        # Epoch 진행도 바 업데이트
+        status_msg = f"loss={avg:.6f}"
+        if avg < best_loss:
+            status_msg += " [BEST]"
+        else:
+            status_msg += f" [patience={patience_counter}/{cfg.EARLY_STOP_PATIENCE}]"
+        epoch_pbar.set_postfix_str(status_msg)
         
         # 베스트 모델 저장 및 조기 종료 체크
         if avg < best_loss:
@@ -214,10 +241,10 @@ def main():
                 },
                 best_ckpt_path,
             )
-            print(f" [BEST] patience={patience_counter}/{cfg.EARLY_STOP_PATIENCE}")
+            # 베스트 모델 저장 완료 (로그는 epoch_pbar에 이미 표시됨)
+            pass
         else:
             patience_counter += 1
-            print(f" [patience={patience_counter}/{cfg.EARLY_STOP_PATIENCE}]")
 
         # 주기적 체크포인트 저장 (모든 epoch마다)
         ckpt_path = os.path.join(cfg.OUTPUT_DIR, f"split_fusion_epoch_{epoch+1:03d}.pt")
