@@ -17,10 +17,14 @@ GeneX v2.0 (실험 브랜치용) 추론 스크립트.
 import os
 import sys
 import argparse
+import bz2
+import urllib.request
 
 import torch
 from torchvision import transforms
 from PIL import Image
+import dlib
+import numpy as np
 
 sys.path.append("stylegan2")
 
@@ -30,6 +34,113 @@ from stylegan2.training.networks import Generator  # 우리가 수정한 로컬 
 
 from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
+
+
+# === 얼굴 랜드마크 모델 다운로드 (없으면 자동 다운로드) ===
+LANDMARKS_MODEL_URL = 'http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2'
+LANDMARKS_MODEL_PATH = 'shape_predictor_68_face_landmarks.dat'
+
+def _unpack_bz2(src_path):
+    """BZ2 압축 해제"""
+    dst_path = src_path[:-4]
+    if os.path.exists(dst_path):
+        return dst_path
+    print(f'Decompressing {src_path}...')
+    with bz2.BZ2File(src_path, 'rb') as f_in, open(dst_path, 'wb') as f_out:
+        f_out.write(f_in.read())
+    return dst_path
+
+def _ensure_landmarks_model():
+    """랜드마크 모델이 없으면 자동 다운로드"""
+    if not os.path.exists(LANDMARKS_MODEL_PATH):
+        print(f'Downloading {LANDMARKS_MODEL_URL}...')
+        urllib.request.urlretrieve(LANDMARKS_MODEL_URL, LANDMARKS_MODEL_PATH + '.bz2')
+        _unpack_bz2(LANDMARKS_MODEL_PATH + '.bz2')
+    return LANDMARKS_MODEL_PATH
+
+# 전역 predictor와 detector (한 번만 로드)
+_predictor = None
+_detector = None
+
+def _get_predictor_and_detector():
+    """Predictor와 Detector 초기화 (한 번만)"""
+    global _predictor, _detector
+    if _predictor is None or _detector is None:
+        model_path = _ensure_landmarks_model()
+        _detector = dlib.get_frontal_face_detector()
+        _predictor = dlib.shape_predictor(model_path)
+    return _predictor, _detector
+
+# === 이미지 처리 ===
+def get_landmark(filepath, predictor, detector):
+    """이미지에서 얼굴 랜드마크 추출"""
+    img = dlib.load_rgb_image(filepath)
+    dets = detector(img, 1)
+    
+    if len(dets) == 0:
+        return None  # 얼굴 못 찾음
+    
+    # 가장 큰 얼굴 선택
+    shape = predictor(img, dets[0])
+    t = list(shape.parts())
+    a = []
+    for tt in t:
+        a.append([tt.x, tt.y])
+    lm = np.array(a)
+    return lm
+
+def align_face(image_path, target_size=(256, 256)):
+    """
+    FFHQ 스타일로 얼굴 정렬 (align_images.py와 동일한 방식)
+    
+    Args:
+        image_path: 입력 이미지 경로
+        target_size: 최종 출력 크기 (기본: 256x256)
+    
+    Returns:
+        PIL.Image: 정렬된 얼굴 이미지 (얼굴 못 찾으면 None)
+    """
+    predictor, detector = _get_predictor_and_detector()
+    
+    # 랜드마크 추출
+    lm = get_landmark(image_path, predictor, detector)
+    if lm is None:
+        print(f"⚠️ 경고: '{image_path}'에서 얼굴을 찾지 못했습니다.")
+        return None
+
+    # FFHQ 표준 눈 위치 기준점
+    lm_eye_left = lm[36:42]  # left-clockwise
+    lm_eye_right = lm[42:48]  # right-clockwise
+    lm_mouth_outer = lm[48:60]  # left-clockwise
+
+    # 눈 중심 계산
+    eye_left = np.mean(lm_eye_left, axis=0)
+    eye_right = np.mean(lm_eye_right, axis=0)
+    eye_avg = (eye_left + eye_right) * 0.5
+    eye_to_eye = eye_right - eye_left
+    mouth_left = lm_mouth_outer[0]
+    mouth_right = lm_mouth_outer[6]
+    mouth_avg = (mouth_left + mouth_right) * 0.5
+    eye_to_mouth = mouth_avg - eye_avg
+
+    # 기하학적 변환 (회전 및 스케일링)
+    x = eye_to_eye - np.flipud(eye_to_mouth) * [-1, 1]
+    x /= np.hypot(*x)
+    x *= max(np.hypot(*eye_to_eye) * 2.0, np.hypot(*eye_to_mouth) * 1.8)
+    y = np.flipud(x) * [-1, 1]
+    c = eye_avg + eye_to_mouth * 0.1
+    quad = np.stack([c - x - y, c - x + y, c + x + y, c + x - y])
+    
+    # 이미지 변환 적용
+    img = Image.open(image_path).convert('RGB')
+    transform_size = 1024  # 고해상도 변환 후 리사이즈
+    
+    # QUAD 변환 (PIL.Image.QUAD 사용 - 더 정확한 변환)
+    img = img.transform((transform_size, transform_size), Image.QUAD, (quad + 0.5).flatten(), Image.BILINEAR)
+    if target_size[0] < transform_size:
+        img = img.resize(target_size, Image.LANCZOS)
+
+    return img
 
 
 def group_s_code_by_blocks(G, s_code_per_layer):
@@ -88,15 +199,47 @@ def load_models(cfg: ConfigV2):
     return e4e_encoder, new_G
 
 
-def load_image(path: str, cfg: ConfigV2):
-    img = Image.open(path).convert("RGB")
+def load_image(path: str, cfg: ConfigV2, use_alignment=True):
+    """
+    이미지 로드 및 전처리 (자동 얼굴 정렬 옵션 포함)
+    
+    Args:
+        path: 이미지 경로
+        cfg: ConfigV2 설정 객체
+        use_alignment: 자동 얼굴 정렬 사용 여부 (기본: True)
+    """
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"이미지를 찾을 수 없습니다: {path}")
+    
+    # 변환 설정 (align_face에서 이미 256x256으로 리사이즈하므로 Resize는 제거)
     tfm = transforms.Compose(
         [
-            transforms.Resize((cfg.IMG_SIZE, cfg.IMG_SIZE)),
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
         ]
     )
+    
+    # 자동 얼굴 정렬 사용
+    if use_alignment:
+        try:
+            img = align_face(path, target_size=(cfg.IMG_SIZE, cfg.IMG_SIZE))
+            if img is None:
+                # 얼굴을 찾지 못한 경우 원본 사용
+                print(f"⚠️ 얼굴 정렬 실패 ({path}): 얼굴을 찾을 수 없습니다.")
+                print("   원본 이미지를 사용합니다.")
+                img = Image.open(path).convert("RGB")
+                # 원본 이미지는 리사이즈 필요
+                img = img.resize((cfg.IMG_SIZE, cfg.IMG_SIZE), Image.LANCZOS)
+        except Exception as e:
+            print(f"⚠️ 얼굴 정렬 실패 ({path}): {e}")
+            print("   원본 이미지를 사용합니다.")
+            img = Image.open(path).convert("RGB")
+            # 원본 이미지는 리사이즈 필요
+            img = img.resize((cfg.IMG_SIZE, cfg.IMG_SIZE), Image.LANCZOS)
+    else:
+        img = Image.open(path).convert("RGB")
+        img = img.resize((cfg.IMG_SIZE, cfg.IMG_SIZE), Image.LANCZOS)
+    
     x = tfm(img).unsqueeze(0).to(cfg.DEVICE)
     return x
 
@@ -153,10 +296,12 @@ def main():
     print(f"  - s_dims: {len(s_dims)} layers, total_dim: {sum(s_dims)}")
     print(f"  - split: coarse={split.coarse_layers}, medium={split.medium_layers}, fine={split.fine_layers}")
 
-    # 이미지 로드 및 인코딩
-    print(f"[3/4] 부모 이미지 인코딩 중...")
-    father = load_image(args.father_path, cfg)
-    mother = load_image(args.mother_path, cfg)
+    # 이미지 로드 및 인코딩 (자동 얼굴 정렬 적용)
+    print(f"[3/4] 부모 이미지 자동 정렬 및 인코딩 중...")
+    father = load_image(args.father_path, cfg, use_alignment=True)
+    mother = load_image(args.mother_path, cfg, use_alignment=True)
+    print(f"[OK] 아버지: {args.father_path} (자동 정렬 완료)")
+    print(f"[OK] 어머니: {args.mother_path} (자동 정렬 완료)")
 
     with torch.no_grad():
         _, w_f = e4e(father, randomize_noise=False, return_latents=True)  # [1, num_ws, 512]

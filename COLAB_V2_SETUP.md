@@ -1,5 +1,41 @@
 # Colab v2.0 설정 가이드
 
+## 🖥️ GPU 설정 (중요!)
+
+### A100 GPU 사용 방법
+
+**Colab Pro+ 구독 필요**: A100 GPU는 Colab Pro+ 구독자에게만 제공됩니다.
+
+1. **런타임 유형 설정**
+   - Colab 메뉴: `런타임` → `런타임 유형 변경`
+   - 하드웨어 가속기: `GPU` 선택
+   - GPU 유형: `A100` 선택 (Pro+에서만 가능)
+   - 또는 `High-RAM` 옵션 선택 (A100 포함)
+
+2. **GPU 확인 코드**
+```python
+import torch
+print(f"PyTorch: {torch.__version__}")
+print(f"CUDA 사용 가능: {torch.cuda.is_available()}")
+if torch.cuda.is_available():
+    print(f"GPU 이름: {torch.cuda.get_device_name(0)}")
+    print(f"GPU 메모리: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB")
+```
+
+3. **배치 크기 조정**
+   - **A100 80GB**: `BATCH_SIZE = 16` (기본값, `train_v2.py`에 설정됨)
+   - **T4 16GB**: `BATCH_SIZE = 2` (메모리 부족 시 1로 줄이기)
+   - **V100 16GB**: `BATCH_SIZE = 4` (메모리에 따라 조정)
+
+### GPU별 권장 설정
+
+| GPU 타입 | 배치 크기 | NUM_WORKERS | 메모리 |
+|---------|----------|-------------|--------|
+| A100 80GB | 16 | 4 | 충분 |
+| V100 16GB | 4-8 | 2-4 | 보통 |
+| T4 16GB | 2-4 | 2 | 제한적 |
+| P100 16GB | 2 | 2 | 제한적 |
+
 ## ✅ 실행 전 확인사항
 
 ### 1. 필수 파일 확인
@@ -22,6 +58,17 @@ data.zip
 │   └── ffhq.pkl                     # StyleGAN2-ADA 모델
 └── (기타 필요한 파일들)
 ```
+
+### 2-1. 체크포인트(가중치) 준비 (선택사항)
+학습된 체크포인트를 사용하려면 다음 중 하나를 선택:
+
+**옵션 A: 별도 폴더로 업로드 (권장)**
+- 구글 드라이브에 `MyDrive/GeneX-Checkpoints/checkpoints_v2/` 폴더 생성
+- 체크포인트 파일(`*.pt`) 업로드
+
+**옵션 B: data.zip에 포함**
+- `data.zip`에 `checkpoints_v2/` 폴더 추가
+- 자세한 내용은 `COLAB_CHECKPOINT_GUIDE.md` 참고
 
 ### 3. Colab 스크립트 (수정된 버전)
 
@@ -81,6 +128,23 @@ if os.path.exists(zip_path):
 else:
     print(f"🚨 오류: '{zip_path}' 파일이 드라이브에 없습니다.")
 
+# 3-1. 체크포인트 다운로드 (별도 폴더에 있을 경우)
+checkpoints_source = '/content/drive/MyDrive/GeneX-Checkpoints/checkpoints_v2'
+checkpoints_dest = '/content/GeneX-Proj/checkpoints_v2'
+
+if os.path.exists(checkpoints_source) and not os.path.exists(checkpoints_dest):
+    import shutil
+    shutil.copytree(checkpoints_source, checkpoints_dest)
+    print("✅ 체크포인트 다운로드 완료!")
+    
+    # 체크포인트 확인
+    checkpoints = [f for f in os.listdir(checkpoints_dest) if f.endswith('.pt')]
+    print(f"📦 사용 가능한 체크포인트: {len(checkpoints)}개")
+    if checkpoints:
+        print(f"  예시: {checkpoints[0]}")
+elif os.path.exists(checkpoints_dest):
+    print("✅ 체크포인트가 이미 존재합니다 (data.zip에 포함되었거나 이미 다운로드됨)")
+
 # ========== [3단계] 패키지 설치 ==========
 # 1. PyTorch CUDA 버전 설치
 !pip uninstall -y torch torchvision torchaudio
@@ -93,13 +157,26 @@ else:
 !pip install -r requirements.txt
 !pip install lpips
 
-# 3. 설치 확인
+# 3. 설치 확인 및 GPU 정보
 import torch
 print(f"PyTorch: {torch.__version__}")
 print(f"CUDA 사용 가능: {torch.cuda.is_available()}")
 if torch.cuda.is_available():
     print(f"CUDA 버전: {torch.version.cuda}")
-    print(f"GPU: {torch.cuda.get_device_name(0)}")
+    gpu_name = torch.cuda.get_device_name(0)
+    gpu_memory = torch.cuda.get_device_properties(0).total_memory / 1024**3
+    print(f"GPU 이름: {gpu_name}")
+    print(f"GPU 메모리: {gpu_memory:.2f} GB")
+    
+    # GPU 타입에 따른 배치 크기 권장
+    if "A100" in gpu_name:
+        print("✅ A100 GPU 감지됨 - 배치 크기 16 권장")
+    elif "V100" in gpu_name:
+        print("⚠️ V100 GPU - 배치 크기 4-8 권장")
+    elif "T4" in gpu_name:
+        print("⚠️ T4 GPU - 배치 크기 2-4 권장 (메모리 부족 시 1)")
+    else:
+        print("⚠️ 기타 GPU - 배치 크기 2 권장")
 
 # ========== [4단계] 데이터셋 경로 확인 ==========
 %cd /content/GeneX-Proj
@@ -117,14 +194,59 @@ if os.path.exists('pretrained_models'):
     print("e4e 모델 존재:", os.path.exists('pretrained_models/e4e_ffhq_encode.pt'))
     print("StyleGAN 모델 존재:", os.path.exists('pretrained_models/ffhq.pkl'))
 
-# ========== [5단계] 학습 시작 ==========
+# ========== [5단계] 학습 또는 평가/추론 선택 ==========
 %cd /content/GeneX-Proj
 
+# 체크포인트 확인
+import os
+has_checkpoints = os.path.exists('checkpoints_v2') and len([f for f in os.listdir('checkpoints_v2') if f.endswith('.pt')]) > 0
+
+if has_checkpoints:
+    print("✅ 체크포인트가 발견되었습니다!")
+    print("   학습을 건너뛰고 평가/추론을 진행할 수 있습니다.")
+    print("\n📌 다음 단계 선택:")
+    print("   A. 평가 실행 → [6단계]로 이동")
+    print("   B. 추론 실행 → inference_v2.py 사용")
+    print("   C. 새로 학습 → 아래 학습 코드 실행")
+else:
+    print("⚠️ 체크포인트가 없습니다.")
+    print("   학습을 먼저 실행해야 합니다.")
+
+# ========== [5-A] 학습 시작 (체크포인트가 없을 때만) ==========
 # ⭐ v2 (S-space 학습)
-!python train_v2.py --epochs 10 --batch_size 2
+# GPU 타입에 따라 배치 크기 조정:
+# - A100: batch_size 16 (기본값)
+# - V100: batch_size 4-8
+# - T4: batch_size 2-4 (메모리 부족 시 1)
+
+# A100 사용 시 (기본값 사용)
+# !python train_v2.py --epochs 10
+
+# T4/V100 사용 시 (배치 크기 조정)
+# !python train_v2.py --epochs 10 --batch_size 4
 
 # 또는 더 많은 옵션으로:
-# !python train_v2.py --epochs 20 --batch_size 2 --lr 1e-4 --out_dir ./checkpoints_v2
+# !python train_v2.py --epochs 20 --batch_size 16 --lr 1e-4 --out_dir ./checkpoints_v2
+
+# ========== [6단계] 평가 실행 (체크포인트가 있을 때) ==========
+%cd /content/GeneX-Proj
+
+# 평가에 필요한 라이브러리 설치
+!pip install facenet-pytorch lpips
+
+# 평가 실행 (100개 샘플만 테스트)
+!python evaluate_v2.py \
+    --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \
+    --csv_path ./data/ff_database_map.csv \
+    --out_dir ./output/eval_results \
+    --limit 100
+
+# 결과 확인
+import os
+result_file = './output/eval_results/evaluation_results.txt'
+if os.path.exists(result_file):
+    with open(result_file, 'r', encoding='utf-8') as f:
+        print(f.read())
 ```
 
 ## ⚠️ 주의사항
@@ -133,6 +255,7 @@ if os.path.exists('pretrained_models'):
 2. **학습 스크립트**: `train.py` → `train_v2.py`로 변경됨
 3. **체크포인트 경로**: `./checkpoints_v2` (기본값)
 4. **배치 크기**: v2는 기본값이 2 (메모리 사용량 고려)
+5. **학습 단계**: 이미 체크포인트가 있으면 학습을 건너뛰고 평가/추론을 바로 실행할 수 있습니다
 
 ## 🔍 문제 해결
 
@@ -154,6 +277,12 @@ print(df.head())
 ```
 
 ### 문제: CUDA out of memory
-- `--batch_size`를 1로 줄이기
-- Colab Pro/Pro+ 사용 고려
+- `--batch_size`를 줄이기 (A100: 16 → 8, T4: 2 → 1)
+- GPU 메모리 확인: `torch.cuda.memory_allocated() / 1024**3`
+- Colab Pro/Pro+ 사용 고려 (A100 사용 가능)
+
+### 문제: A100 GPU가 할당되지 않음
+- Colab Pro+ 구독 확인
+- 런타임 유형에서 `A100` 또는 `High-RAM` 선택
+- 런타임 재시작 후 다시 확인
 
