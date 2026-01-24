@@ -164,8 +164,6 @@ print("Upgrading NumPy...")
 
 # 3. 나머지 패키지 설치
 %cd /content/GeneX-Proj
-# 브랜치 확인 (이미 클론했으므로 checkout은 선택사항)
-# !git checkout sspace  # 필요시에만 실행
 
 print("Installing project dependencies...")
 !pip install -r requirements.txt
@@ -263,8 +261,7 @@ else:
     --out_dir ./output/eval_results \
     --limit 100
 
-# 결과 확인
-import os
+# 결과 확인 (os는 이미 import됨)
 result_file = './output/eval_results/evaluation_results.txt'
 if os.path.exists(result_file):
     with open(result_file, 'r', encoding='utf-8') as f:
