@@ -48,7 +48,7 @@ class TrainV2Config:
     NUM_WORKERS = 4  # A100: 더 많은 워커 사용 가능
 
     # train
-    EPOCHS = 10
+    EPOCHS = 50  # 기본값: 50 epoch (이전에는 10이었으나 성능 향상을 위해 50으로 변경)
     LR = 1e-4
     WEIGHT_DECAY = 0.0
     ID_LOSS_WEIGHT = 0.5  # ID Loss (Cosine Similarity) 가중치
