@@ -274,7 +274,24 @@ def evaluate(args):
             
             # LPIPS
             if has_gt:
-                val_lpips = lpips_metric(img_c_gen, img_c_real).item()
+                # LPIPS는 두 이미지의 크기가 정확히 같아야 함
+                # img_c_gen과 img_c_real의 크기를 맞춤
+                gen_h, gen_w = img_c_gen.shape[2], img_c_gen.shape[3]
+                real_h, real_w = img_c_real.shape[2], img_c_real.shape[3]
+                
+                if gen_h != real_h or gen_w != real_w:
+                    # 생성된 이미지 크기에 맞춰 실제 이미지 리사이즈
+                    img_c_real_resized = F.interpolate(
+                        img_c_real, 
+                        size=(gen_h, gen_w), 
+                        mode='bilinear', 
+                        align_corners=False
+                    )
+                else:
+                    img_c_real_resized = img_c_real
+                
+                # LPIPS 계산 (입력은 [-1, 1] 범위여야 함)
+                val_lpips = lpips_metric(img_c_gen, img_c_real_resized).item()
                 scores["lpips"].append(val_lpips)
 
     # ==================================================================================
