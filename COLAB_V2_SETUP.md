@@ -164,13 +164,13 @@ print("Upgrading NumPy...")
 
 # 3. 나머지 패키지 설치
 %cd /content/GeneX-Proj
-!git checkout sspace  # ⬅️ 브랜치 확인
-!git pull origin sspace  # ⬅️ 최신 버전 받기
+# 브랜치 확인 (이미 클론했으므로 checkout은 선택사항)
+# !git checkout sspace  # 필요시에만 실행
 
 print("Installing project dependencies...")
 !pip install -r requirements.txt
 
-# 4. 평가용 라이브러리 설치
+# 4. 평가용 라이브러리 설치 (평가를 실행할 경우에만 필요)
 print("Installing evaluation libraries...")
 !pip install facenet-pytorch lpips
 
@@ -255,10 +255,8 @@ else:
 # ========== [6단계] 평가 실행 (체크포인트가 있을 때) ==========
 %cd /content/GeneX-Proj
 
-# 평가에 필요한 라이브러리 설치
-!pip install facenet-pytorch lpips
-
 # 평가 실행 (100개 샘플만 테스트)
+# 참고: facenet-pytorch와 lpips는 이미 [3단계]에서 설치되었습니다
 !python evaluate_v2.py \
     --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \
     --csv_path ./data/ff_database_map.csv \
