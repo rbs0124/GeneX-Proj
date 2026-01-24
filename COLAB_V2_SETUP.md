@@ -146,31 +146,42 @@ elif os.path.exists(checkpoints_dest):
     print("✅ 체크포인트가 이미 존재합니다 (data.zip에 포함되었거나 이미 다운로드됨)")
 
 # ========== [3단계] 패키지 설치 ==========
-# ⚠️ 중요: 패키지 설치 전에 런타임을 재시작하는 것을 권장합니다
-# 런타임 메뉴: 런타임 → 런타임 다시 시작
+# ⚠️ 중요: 이 단계는 "새로운 런타임"에서 처음 실행해야 합니다!
+# 
+# 해결 방법:
+# 1. 런타임 메뉴 → "런타임 다시 시작" 클릭 (모든 셀 실행 전)
+# 2. 또는 "런타임 다시 시작 및 모두 실행" 클릭
+# 3. 그 다음 이 셀부터 순서대로 실행
 
-# 1. 기존 패키지 정리 (선택사항)
-# !pip uninstall -y torch torchvision torchaudio numpy
-
-# 2. PyTorch CUDA 버전 설치 (버전 일관성 유지)
-# CUDA 12.1용 PyTorch 2.5.1 설치 (최신 안정 버전)
+# 1. PyTorch CUDA 버전 설치 (버전 일관성 유지)
+# CUDA 12.1용 PyTorch 2.5.1 설치
+print("Installing PyTorch 2.5.1...")
 !pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
 
-# 3. NumPy 업그레이드 (의존성 충돌 해결)
-!pip install "numpy>=2.0,<2.3.0"
+# 2. NumPy 업그레이드 (의존성 충돌 해결)
+print("Upgrading NumPy...")
+!pip install "numpy>=2.0,<2.3.0" --upgrade
 
-# 4. 나머지 패키지 설치
+# 3. 나머지 패키지 설치
 %cd /content/GeneX-Proj
 !git checkout sspace  # ⬅️ 브랜치 확인
 !git pull origin sspace  # ⬅️ 최신 버전 받기
 
-# requirements.txt 설치 (numpy는 이미 설치했으므로 제외)
-!pip install -r requirements.txt --no-deps || pip install -r requirements.txt
+print("Installing project dependencies...")
+!pip install -r requirements.txt
 
-# 5. 평가용 라이브러리 설치
+# 4. 평가용 라이브러리 설치
+print("Installing evaluation libraries...")
 !pip install facenet-pytorch lpips
 
-# 6. 설치 확인 및 GPU 정보
+# 5. ⚠️ 여기서 반드시 런타임 재시작!
+print("\n" + "="*60)
+print("⚠️ IMPORTANT: Restart runtime now!")
+print("런타임 메뉴 → 런타임 다시 시작")
+print("="*60)
+print("\n재시작 후 다음 셀부터 계속 실행하세요.")
+
+# 6. 설치 확인 및 GPU 정보 (런타임 재시작 후 실행)
 import torch
 print(f"PyTorch: {torch.__version__}")
 print(f"CUDA 사용 가능: {torch.cuda.is_available()}")
@@ -271,6 +282,30 @@ if os.path.exists(result_file):
 5. **학습 단계**: 이미 체크포인트가 있으면 학습을 건너뛰고 평가/추론을 바로 실행할 수 있습니다
 
 ## 🔍 문제 해결
+
+### 문제: 런타임 재시작 경고가 계속 뜸
+
+**경고 메시지:**
+```
+WARNING: The following packages were previously imported in this runtime:
+  [numpy,torch,torchgen]
+You must restart the runtime in order to use newly installed versions.
+```
+
+**원인**: 패키지가 이미 메모리에 로드되어 있어서 새 버전이 적용되지 않음
+
+**해결 방법:**
+
+1. **새로운 런타임에서 시작** (가장 확실한 방법)
+   - `런타임` → `런타임 다시 시작` 클릭
+   - 그 다음 셀을 처음부터 순서대로 실행
+
+2. **패키지 설치 후 반드시 재시작**
+   - 패키지 설치 셀 실행
+   - `런타임` → `런타임 다시 시작` 클릭
+   - 다음 셀부터 계속 실행
+
+3. **자세한 내용**: `COLAB_RUNTIME_RESTART_GUIDE.md` 참고
 
 ### 문제: 패키지 의존성 충돌
 
