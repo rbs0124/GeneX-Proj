@@ -146,18 +146,31 @@ elif os.path.exists(checkpoints_dest):
     print("✅ 체크포인트가 이미 존재합니다 (data.zip에 포함되었거나 이미 다운로드됨)")
 
 # ========== [3단계] 패키지 설치 ==========
-# 1. PyTorch CUDA 버전 설치
-!pip uninstall -y torch torchvision torchaudio
-!pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# ⚠️ 중요: 패키지 설치 전에 런타임을 재시작하는 것을 권장합니다
+# 런타임 메뉴: 런타임 → 런타임 다시 시작
 
-# 2. 나머지 패키지 설치
+# 1. 기존 패키지 정리 (선택사항)
+# !pip uninstall -y torch torchvision torchaudio numpy
+
+# 2. PyTorch CUDA 버전 설치 (버전 일관성 유지)
+# CUDA 12.1용 PyTorch 2.5.1 설치 (최신 안정 버전)
+!pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+
+# 3. NumPy 업그레이드 (의존성 충돌 해결)
+!pip install "numpy>=2.0,<2.3.0"
+
+# 4. 나머지 패키지 설치
 %cd /content/GeneX-Proj
 !git checkout sspace  # ⬅️ 브랜치 확인
 !git pull origin sspace  # ⬅️ 최신 버전 받기
-!pip install -r requirements.txt
-!pip install lpips
 
-# 3. 설치 확인 및 GPU 정보
+# requirements.txt 설치 (numpy는 이미 설치했으므로 제외)
+!pip install -r requirements.txt --no-deps || pip install -r requirements.txt
+
+# 5. 평가용 라이브러리 설치
+!pip install facenet-pytorch lpips
+
+# 6. 설치 확인 및 GPU 정보
 import torch
 print(f"PyTorch: {torch.__version__}")
 print(f"CUDA 사용 가능: {torch.cuda.is_available()}")
@@ -258,6 +271,31 @@ if os.path.exists(result_file):
 5. **학습 단계**: 이미 체크포인트가 있으면 학습을 건너뛰고 평가/추론을 바로 실행할 수 있습니다
 
 ## 🔍 문제 해결
+
+### 문제: 패키지 의존성 충돌
+
+**에러 예시:**
+```
+torchaudio requires torch==2.5.1, but you have torch 2.2.2
+numpy version conflicts
+```
+
+**해결 방법:**
+
+```python
+# 1. 런타임 재시작 (먼저!)
+# 런타임 메뉴 → 런타임 다시 시작
+
+# 2. PyTorch 일관된 버전 설치
+!pip uninstall -y torch torchvision torchaudio
+!pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+
+# 3. NumPy 업그레이드
+!pip install "numpy>=2.0,<2.3.0"
+
+# 4. 런타임 재시작 후 나머지 설치
+# 자세한 내용은 COLAB_FIX_DEPENDENCIES.md 참고
+```
 
 ### 문제: 모델 파일을 찾을 수 없음
 ```python
