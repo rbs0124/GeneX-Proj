@@ -162,9 +162,9 @@ def main():
 
     s_dims = dummy_s.dims
     split_spec = SplitSpec(
-        coarse_layers=tuple(range(0, 7)),
-        medium_layers=tuple(range(7, 15)),
-        fine_layers=tuple(range(15, 26))
+        coarse_layers=(0, 7),      # 0부터 6까지 (7개 레이어)
+        medium_layers=(7, 15),     # 7부터 14까지 (8개 레이어)
+        fine_layers=(15, 26)       # 15부터 25까지 (11개 레이어)
     )
     model = SplitFusionBlock(s_dims, split_spec).to(cfg.DEVICE).train()
     optimizer = optim.Adam(model.parameters(), lr=cfg.LR, weight_decay=1e-4)
