@@ -56,35 +56,63 @@ class SCodeInjector:
         # G.synthesis 내부의 모든 레이어를 탐색하여 affine 변환을 찾습니다.
         idx = 0
         # s_codes는 unflatten_s_code()로 풀린 리스트여야 합니다.
+        affine_modules = []
         for name, module in self.G.synthesis.named_modules():
             if hasattr(module, 'affine') and module.affine is not None:
-                if idx >= len(self.s_codes):
-                    break
+                affine_modules.append((name, module))
+        
+        # 레이어 개수 검증
+        if len(affine_modules) != len(self.s_codes):
+            raise ValueError(
+                f"SCodeInjector: 레이어 개수 불일치! "
+                f"예상: {len(self.s_codes)}개, 실제: {len(affine_modules)}개"
+            )
+        
+        # s_codes는 unflatten_s_code()로 풀린 리스트여야 합니다.
+        for name, module in affine_modules:
+            # 1. 원본 Affine Layer 백업
+            self.layers.append(module)
+            self.original_affines.append(module.affine)
+            
+            # 2. 가짜 Affine Layer 생성 (입력 W를 무시하고 우리 S-code를 반환)
+            s_val = self.s_codes[idx]
+            
+            class DummyAffine(nn.Module):
+                def __init__(self, s):
+                    super().__init__()
+                    # s는 [B, dim] 형태의 텐서
+                    if not isinstance(s, torch.Tensor):
+                        raise TypeError(f"DummyAffine: s must be a Tensor, got {type(s)}")
+                    self.register_buffer('s', s)
                 
-                # 1. 원본 Affine Layer 백업
-                self.layers.append(module)
-                self.original_affines.append(module.affine)
-                
-                # 2. 가짜 Affine Layer 생성 (입력 W를 무시하고 우리 S-code를 반환)
-                s_val = self.s_codes[idx]
-                
-                class DummyAffine(nn.Module):
-                    def __init__(self, s):
-                        super().__init__()
-                        self.s = s
-                    def forward(self, x):
-                        # x는 W벡터지만 무시하고, MLP가 만든 S벡터를 리턴
-                        return self.s
-                
-                # 3. 바꿔치기 (Monkey Patching)
-                module.affine = DummyAffine(s_val)
-                idx += 1
+                def forward(self, x):
+                    # x: [B, w_dim] 형태의 W 벡터
+                    # s: [B, dim] 형태의 S 벡터
+                    # 배치 크기가 다를 수 있으므로 브로드캐스팅 처리
+                    if self.s.shape[0] != x.shape[0]:
+                        # 배치 크기가 다르면 첫 번째 배치의 s를 복제
+                        batch_size = x.shape[0]
+                        if self.s.shape[0] == 1:
+                            s_broadcast = self.s.repeat(batch_size, 1)
+                        else:
+                            # 배치 크기가 맞지 않으면 첫 번째 샘플 사용
+                            s_broadcast = self.s[:1].repeat(batch_size, 1)
+                        return s_broadcast
+                    return self.s
+            
+            # 3. 바꿔치기 (Monkey Patching)
+            module.affine = DummyAffine(s_val)
+            idx += 1
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        # 4. 원상복구 (다음 step을 위해 필수)
-        for i, module in enumerate(self.layers):
-            module.affine = self.original_affines[i]
+        # 4. 원상복구 (예외 발생 시에도 반드시 복구)
+        try:
+            for i, module in enumerate(self.layers):
+                if i < len(self.original_affines):
+                    module.affine = self.original_affines[i]
+        except Exception as e:
+            print(f"⚠️  Warning: SCodeInjector 복구 중 오류 발생: {e}")
 
 
 class TrainA100Config:
@@ -161,11 +189,28 @@ def main():
         dummy_s = extract_s_code_from_ws(G, dummy_ws)
 
     s_dims = dummy_s.dims
-    split_spec = SplitSpec(
-        coarse_layers=(0, 7),      # 0부터 6까지 (7개 레이어)
-        medium_layers=(7, 15),     # 7부터 14까지 (8개 레이어)
-        fine_layers=(15, 26)       # 15부터 25까지 (11개 레이어)
-    )
+    num_layers = len(s_dims)
+    
+    # s_dims 길이에 맞춰 split_spec 조정
+    if num_layers < 26:
+        print(f"⚠️  Warning: s_dims 길이가 {num_layers}개입니다. split_spec을 조정합니다.")
+        # 동적으로 분할 (대략 1/3씩)
+        coarse_end = min(7, num_layers // 3)
+        medium_end = min(15, num_layers * 2 // 3)
+        split_spec = SplitSpec(
+            coarse_layers=(0, coarse_end),
+            medium_layers=(coarse_end, medium_end),
+            fine_layers=(medium_end, num_layers)
+        )
+    else:
+        split_spec = SplitSpec(
+            coarse_layers=(0, 7),      # 0부터 6까지 (7개 레이어)
+            medium_layers=(7, 15),     # 7부터 14까지 (8개 레이어)
+            fine_layers=(15, num_layers)  # 15부터 끝까지
+        )
+    
+    print(f"[Info] s_dims: {num_layers} layers, split: coarse={split_spec.coarse_layers}, "
+          f"medium={split_spec.medium_layers}, fine={split_spec.fine_layers}")
     model = SplitFusionBlock(s_dims, split_spec).to(cfg.DEVICE).train()
     optimizer = optim.Adam(model.parameters(), lr=cfg.LR, weight_decay=1e-4)
 
@@ -180,17 +225,30 @@ def main():
         pbar = tqdm(dataloader, desc=f"Epoch {epoch+1}/{cfg.EPOCHS}")
         for batch in pbar:
             # FamilyDataset은 튜플을 반환하므로 언패킹
-            if isinstance(batch, tuple) and len(batch) == 3:
-                img_f, img_m, img_c_real = batch
-                img_f = img_f.to(cfg.DEVICE)
-                img_m = img_m.to(cfg.DEVICE)
-                img_c_real = img_c_real.to(cfg.DEVICE)
-            elif isinstance(batch, dict):
-                img_f = batch["father"].to(cfg.DEVICE)
-                img_m = batch["mother"].to(cfg.DEVICE)
-                img_c_real = batch["child"].to(cfg.DEVICE)
-            else:
-                continue  # None 값 건너뛰기
+            try:
+                if isinstance(batch, tuple) and len(batch) == 3:
+                    img_f, img_m, img_c_real = batch
+                    # None 값 체크
+                    if img_f is None or img_m is None or img_c_real is None:
+                        continue
+                    img_f = img_f.to(cfg.DEVICE)
+                    img_m = img_m.to(cfg.DEVICE)
+                    img_c_real = img_c_real.to(cfg.DEVICE)
+                elif isinstance(batch, dict):
+                    img_f = batch.get("father")
+                    img_m = batch.get("mother")
+                    img_c_real = batch.get("child")
+                    # None 값 체크
+                    if img_f is None or img_m is None or img_c_real is None:
+                        continue
+                    img_f = img_f.to(cfg.DEVICE)
+                    img_m = img_m.to(cfg.DEVICE)
+                    img_c_real = img_c_real.to(cfg.DEVICE)
+                else:
+                    continue  # 알 수 없는 형식 건너뛰기
+            except (AttributeError, TypeError, KeyError) as e:
+                print(f"⚠️  Warning: 배치 로드 실패, 건너뜀: {e}")
+                continue
 
             with autocast():
                 # (1) Extract S-codes
@@ -219,6 +277,13 @@ def main():
                 # Resize for Losses
                 img_gen_256 = F.interpolate(img_gen_1024, size=(256, 256), mode='bilinear', align_corners=False)
                 img_gen_160 = F.interpolate(img_gen_1024, size=(160, 160), mode='bilinear', align_corners=False)
+                
+                # img_c_real 크기 확인 및 조정
+                if img_c_real.shape[2:] != (256, 256):
+                    img_c_real_256 = F.interpolate(img_c_real, size=(256, 256), mode='bilinear', align_corners=False)
+                else:
+                    img_c_real_256 = img_c_real
+                
                 img_real_160 = F.interpolate(img_c_real, size=(160, 160), mode='bilinear', align_corners=False)
 
                 # (4) Losses
@@ -229,15 +294,33 @@ def main():
                 l_lpips = torch.tensor(0.0, device=cfg.DEVICE)
 
                 if HAS_EVAL_LIBS and facenet is not None and lpips_loss is not None:
-                    # ID Loss (FaceNet) - 입력을 (0, 1) 범위로 변환
-                    face_gen = (img_gen_160 + 1) / 2
-                    face_real = (img_real_160 + 1) / 2
-                    emb_gen = facenet(face_gen)
-                    emb_real = facenet(face_real)
-                    l_id = 1.0 - F.cosine_similarity(emb_gen, emb_real, dim=1).mean()
+                    try:
+                        # ID Loss (FaceNet) - 입력을 (0, 1) 범위로 변환하고 정규화
+                        face_gen = (img_gen_160 + 1) / 2
+                        face_real = (img_real_160 + 1) / 2
+                        # FaceNet은 [0, 1] 범위의 이미지를 기대하며, 필요시 정규화
+                        # facenet_pytorch는 자동으로 정규화하므로 추가 처리 불필요
+                        emb_gen = facenet(face_gen)
+                        emb_real = facenet(face_real)
+                        l_id = 1.0 - F.cosine_similarity(emb_gen, emb_real, dim=1).mean()
+                    except Exception as e:
+                        print(f"⚠️  Warning: FaceNet ID Loss 계산 실패: {e}")
+                        l_id = torch.tensor(0.0, device=cfg.DEVICE)
                     
-                    # LPIPS Loss
-                    l_lpips = lpips_loss(img_gen_256, img_c_real).mean()
+                    try:
+                        # LPIPS Loss - 차원 확인
+                        if img_gen_256.shape != img_c_real_256.shape:
+                            # 차원이 다르면 리사이즈
+                            img_c_real_256 = F.interpolate(
+                                img_c_real, 
+                                size=img_gen_256.shape[2:], 
+                                mode='bilinear', 
+                                align_corners=False
+                            )
+                        l_lpips = lpips_loss(img_gen_256, img_c_real_256).mean()
+                    except Exception as e:
+                        print(f"⚠️  Warning: LPIPS Loss 계산 실패: {e}")
+                        l_lpips = torch.tensor(0.0, device=cfg.DEVICE)
 
                 total_loss = (cfg.W_MSE * l_mse) + \
                              (cfg.W_COS * l_cos) + \
@@ -260,6 +343,11 @@ def main():
                 "LPIPS": f"{l_lpips.item():.3f}"
             })
 
+        # Division by Zero 방지
+        if steps == 0:
+            print(f"[Epoch {epoch+1:02d}] ⚠️  Warning: 유효한 배치가 없어 이 epoch를 건너뜁니다.")
+            continue
+        
         avg_mse = logs["mse"] / steps
         avg_cos = logs["cos"] / steps
         avg_id = logs["id"] / steps
