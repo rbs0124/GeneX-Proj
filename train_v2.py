@@ -35,6 +35,7 @@ sys.path.append("stylegan2")
 from my_dataloader import FamilyDataset
 from e4e.models.psp import pSp
 from stylegan2 import legacy
+from stylegan2.training.networks import Generator  # 우리가 수정한 로컬 networks.py의 클래스
 from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
 
@@ -174,8 +175,29 @@ def main():
     opts.checkpoint_path = cfg.E4E_CKPT
     e4e = pSp(opts).to(cfg.DEVICE).eval()
 
+    # StyleGAN2 Generator 로드 (뇌 이식 방법)
+    print(" - Loading StyleGAN2 generator...")
     with open(cfg.STYLEGAN_CKPT, "rb") as f:
-        G = legacy.load_network_pkl(f)["G_ema"].to(cfg.DEVICE).eval()
+        # 1. pickle에서 원본 모델 로드 (가중치 추출용)
+        old_G = legacy.load_network_pkl(f)["G_ema"].to(cfg.DEVICE)
+    
+    # 2. 우리가 수정한 networks.py의 Generator로 새 모델 생성
+    print(" - Constructing new Generator from local networks.py...")
+    new_G = Generator(
+        z_dim=old_G.z_dim,
+        c_dim=old_G.c_dim,
+        w_dim=old_G.w_dim,
+        img_resolution=old_G.img_resolution,
+        img_channels=old_G.img_channels,
+    ).to(cfg.DEVICE).eval()
+    
+    # 3. 가중치 이식 (State Dict Copy)
+    new_G.load_state_dict(old_G.state_dict())
+    print(" - [Success] Weights transferred to the modified Generator!")
+    
+    # old_G는 이제 필요 없으므로 삭제 (메모리 절약)
+    del old_G
+    G = new_G
 
     # Loss Models
     facenet, lpips_loss = None, None
