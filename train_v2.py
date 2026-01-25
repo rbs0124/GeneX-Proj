@@ -191,11 +191,12 @@ def main():
     
     os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
     # PyTorch 버전 호환성: torch.amp.GradScaler('cuda') 또는 torch.cuda.amp.GradScaler()
-    try:
-        # PyTorch 2.0+ (torch.amp) - device 인자 필요
+    # import된 모듈 경로로 판단
+    if 'torch.amp' in str(GradScaler.__module__):
+        # torch.amp.GradScaler (PyTorch 2.0+) - device 인자 필요
         scaler = GradScaler('cuda') if torch.cuda.is_available() else GradScaler('cpu')
-    except TypeError:
-        # PyTorch 1.x (torch.cuda.amp) - 인자 없이 호출
+    else:
+        # torch.cuda.amp.GradScaler (PyTorch 1.x) - 인자 없이 호출
         scaler = GradScaler()
 
     # 환경 정보 출력
