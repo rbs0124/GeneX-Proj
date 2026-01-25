@@ -253,7 +253,7 @@ def main():
                     pred_s_grouped = group_s_code_by_blocks(G, pred_s_list)
                     
                     # StyleGAN으로 이미지 생성 (1024x1024)
-                    img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='const')
+                    img_gen_1024 = G.synthesis(ws=w_f, styles=pred_s_grouped, noise_mode='const')
                     img_gen_1024 = img_gen_1024.clamp(-1, 1)
                     
                     # 다양한 해상도로 리사이즈

@@ -34,3 +34,5 @@ tqdm==4.67.1
 typing_extensions==4.12.2
 tzdata==2025.2
 zipp==3.20.2
+facenet-pytorch==2.6.0
+pytorch-fid==0.3.0

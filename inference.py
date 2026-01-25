@@ -35,7 +35,7 @@ class Config:
     STYLEGAN2_CHECKPOINT_PATH = './pretrained_models/ffhq.pkl'
     # 베스트 모델 또는 특정 epoch 모델 사용
     MLP_CHECKPOINT_PATH = './checkpoints/best_mlp_phase1.pt'  # 베스트 모델 권장
-    GENDER_BOUNDARY_PATH = './pretrained_models/stylegan_ffhq_gender_w_boundary.npy'  # InterfaceGAN 성별 방향 벡터
+    GENDER_BOUNDARY_PATH = './pretrained_models/gender.npy'  # StyleGAN2 gender direction vector (18, 512)
     
     IMG_SIZE = 256
     DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -507,6 +507,18 @@ def main():
             print("⚠️ 성별 방향 벡터를 로드할 수 없어 'neutral' 모드로 진행합니다.")
             args.gender = 'neutral'
     
+    # 1-2. 나이 방향 벡터 로드 (age.npy) - 비활성화
+    age_direction = None
+    # age_npy_path = './pretrained_models/age.npy'
+    # 
+    # if os.path.exists(age_npy_path):
+    #     # 기존에 있던 load_gender_direction 함수를 재활용해서 로드합니다 (형태가 같음)
+    #     age_direction = load_gender_direction(age_npy_path, cfg.DEVICE)
+    #     if age_direction is not None:
+    #         print(f"[OK] 나이 벡터(age.npy) 로드 완료")
+    # else:
+    #     print(f"⚠️ 경고: {age_npy_path} 파일이 없습니다. 나이 조절을 건너뜁니다.")
+    
     # 2. 이미지 변환 설정
     # align_face에서 이미 256x256으로 리사이즈하므로 Resize는 제거
     transform = transforms.Compose([
@@ -567,6 +579,18 @@ def main():
                 )
             elif args.gender != 'neutral':
                 print(f"⚠️ 경고: 성별 방향 벡터가 없어 성별 제어를 적용할 수 없습니다.")
+            
+            # 나이 조절 (회춘 적용: 어리게 만들기) - 비활성화
+            # if age_direction is not None:
+            #     # ⭐ 핵심: 강도(Strength) 조절
+            #     # (-) 마이너스 값: 어려짐 / (+) 플러스 값: 늙음
+            #     # 부모가 50~60대라면 -5.0 ~ -8.0 정도로 아주 강하게 주세요!
+            #     young_strength = -5.0
+            #     
+            #     print(f"👶 자식 얼굴 어려지게 만드는 중... (강도: {young_strength})")
+            #     
+            #     # 단순히 벡터를 더해줍니다 (모든 레이어에 적용해야 주름+얼굴형 다 바뀜)
+            #     w_child_pred = w_child_pred + (age_direction * young_strength)
             
             # 다양성 추가 (확률적 출력이 아닌 경우 노이즈로 다양성 부여)
             if args.diversity > 0:
