@@ -18,7 +18,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader
 from torchvision import transforms
-from torch.cuda.amp import autocast, GradScaler
+from torch.amp import autocast, GradScaler
 from tqdm import tqdm
 
 # 외부 라이브러리 (평가용)
@@ -185,7 +185,7 @@ def main():
         cfg.NUM_WORKERS = 0
     
     os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
-    scaler = GradScaler()
+    scaler = GradScaler('cuda') if torch.cuda.is_available() else GradScaler('cpu')
 
     # 환경 정보 출력
     env_type = "Colab" if IS_COLAB else "로컬"
@@ -330,7 +330,7 @@ def main():
                 print(f"⚠️  Warning: 배치 로드 실패, 건너뜀: {e}")
                 continue
 
-            with autocast():
+            with autocast('cuda' if torch.cuda.is_available() else 'cpu'):
                 # (1) Extract S-codes
                 with torch.no_grad():
                     _, w_f = e4e(img_f, randomize_noise=False, return_latents=True)
@@ -367,7 +367,7 @@ def main():
                 traceback.print_exc()
                 continue
             
-            with autocast():
+            with autocast('cuda' if torch.cuda.is_available() else 'cpu'):
                 img_gen_1024 = img_gen_1024.clamp(-1, 1)
 
                 # Resize for Losses

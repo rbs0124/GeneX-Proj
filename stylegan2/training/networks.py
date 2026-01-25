@@ -509,18 +509,10 @@ class SynthesisNetwork(torch.nn.Module):
           - styles는 self.num_ws 길이의 리스트이며, 각 원소는 [B, in_channels] 텐서
           - 블록별로 (num_conv + num_torgb)만큼 순서대로 소비
         """
-        # 디버깅: 항상 출력
-        print(f"[DEBUG SynthesisNetwork.forward] ENTERED")
-        print(f"[DEBUG SynthesisNetwork.forward] ws is None: {ws is None}")
-        print(f"[DEBUG SynthesisNetwork.forward] styles is None: {styles is None}")
-        if styles is not None:
-            print(f"[DEBUG SynthesisNetwork.forward] styles type: {type(styles)}, length: {len(styles) if isinstance(styles, (list, tuple)) else 'N/A'}")
-        
-        # 디버깅: styles 상태 확인
+        # styles 상태 확인
         styles_is_none = styles is None
         styles_is_empty = isinstance(styles, (list, tuple)) and len(styles) == 0
         use_ws_path = styles_is_none or styles_is_empty
-        print(f"[DEBUG SynthesisNetwork.forward] styles_is_none: {styles_is_none}, styles_is_empty: {styles_is_empty}, use_ws_path: {use_ws_path}")
         
         if use_ws_path:
             if ws is None:
