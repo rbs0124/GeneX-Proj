@@ -216,6 +216,10 @@ def main():
 
     # 4. Training Loop
     print(f"[4/4] Start Training Loop ({cfg.EPOCHS} Epochs)...")
+    
+    # Early Stopping 변수
+    best_loss = float('inf')
+    patience_counter = 0
 
     for epoch in range(cfg.EPOCHS):
         optimizer.zero_grad()
@@ -263,14 +267,26 @@ def main():
 
                 # (2) Forward MLP
                 pred_s_flat = model(s_f.flat, s_m.flat)
+                
+                # 차원 검증
+                expected_dim = sum(s_dims)
+                if pred_s_flat.shape[1] != expected_dim:
+                    raise ValueError(
+                        f"unflatten_s_code 차원 불일치! "
+                        f"예상: {expected_dim}, 실제: {pred_s_flat.shape[1]}"
+                    )
 
                 # (3) Image Generation (using SCodeInjector)
                 pred_s_list = unflatten_s_code(pred_s_flat, s_dims)
                 
                 # 중요: Injector를 사용하여 Generator가 우리가 만든 S-code를 쓰도록 강제함
-                with SCodeInjector(G, pred_s_list):
-                    # ws에는 더미(w_f)를 넣어주어 shape check를 통과시킴
-                    img_gen_1024 = G.synthesis(ws=w_f, noise_mode='const')
+                try:
+                    with SCodeInjector(G, pred_s_list):
+                        # ws에는 더미(w_f)를 넣어주어 shape check를 통과시킴
+                        img_gen_1024 = G.synthesis(ws=w_f, noise_mode='const')
+                except ValueError as e:
+                    print(f"⚠️  Warning: SCodeInjector 오류, 이 배치 건너뜀: {e}")
+                    continue
                 
                 img_gen_1024 = img_gen_1024.clamp(-1, 1)
 
@@ -326,8 +342,20 @@ def main():
                              (cfg.W_COS * l_cos) + \
                              (cfg.W_ID * l_id) + \
                              (cfg.W_LPIPS * l_lpips)
+                
+                # NaN Loss 체크
+                if torch.isnan(total_loss) or torch.isinf(total_loss):
+                    print(f"⚠️  Warning: NaN/Inf Loss 감지, 이 배치 건너뜀")
+                    continue
 
+            # Gradient overflow 체크
             scaler.scale(total_loss).backward()
+            if scaler.isinf() or scaler.isnan():
+                print(f"⚠️  Warning: Gradient overflow 감지, 스킵")
+                scaler.update()
+                optimizer.zero_grad()
+                continue
+            
             scaler.step(optimizer)
             scaler.update()
             optimizer.zero_grad()
@@ -353,15 +381,48 @@ def main():
         avg_id = logs["id"] / steps
         avg_lpips = logs["lpips"] / steps
 
-        print(f"[Epoch {epoch+1:02d}] MSE={avg_mse:.4f} | Cos={avg_cos:.4f} | ID={avg_id:.4f} | LPIPS={avg_lpips:.4f}")
+        avg_total = avg_mse + avg_cos + avg_id + avg_lpips
+        print(f"[Epoch {epoch+1:02d}] Total={avg_total:.4f} | MSE={avg_mse:.4f} | Cos={avg_cos:.4f} | ID={avg_id:.4f} | LPIPS={avg_lpips:.4f}")
 
-        if (epoch + 1) % cfg.SAVE_INTERVAL == 0:
+        # Early Stopping 체크
+        if avg_total < best_loss:
+            best_loss = avg_total
+            patience_counter = 0
+            # 베스트 모델 저장
+            best_path = os.path.join(cfg.OUTPUT_DIR, "split_fusion_best.pt")
             torch.save({
                 "epoch": epoch + 1,
                 "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
                 "split": asdict(split_spec),
                 "s_dims": s_dims,
-            }, os.path.join(cfg.OUTPUT_DIR, f"final_v3_epoch_{epoch+1:03d}.pt"))
+                "best_loss": best_loss,
+            }, best_path)
+            print(f"  --> [BEST] 모델 저장: {best_path}")
+        else:
+            patience_counter += 1
+            if patience_counter >= cfg.EARLY_STOP_PATIENCE:
+                print(f"\n{'='*60}")
+                print(f"조기 종료: {cfg.EARLY_STOP_PATIENCE} epoch 동안 개선 없음")
+                print(f"베스트 Loss: {best_loss:.6f}")
+                print(f"{'='*60}")
+                break
+
+        # 주기적 체크포인트 저장
+        if (epoch + 1) % cfg.SAVE_INTERVAL == 0:
+            try:
+                ckpt_path = os.path.join(cfg.OUTPUT_DIR, f"final_v3_epoch_{epoch+1:03d}.pt")
+                torch.save({
+                    "epoch": epoch + 1,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "split": asdict(split_spec),
+                    "s_dims": s_dims,
+                    "best_loss": best_loss,
+                }, ckpt_path)
+                print(f"  --> 체크포인트 저장: {ckpt_path}")
+            except Exception as e:
+                print(f"⚠️  Warning: 체크포인트 저장 실패: {e}")
 
     print("[Done] Ultimate Training Finished.")
 
