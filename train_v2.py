@@ -345,11 +345,13 @@ def main():
                 continue
 
             # PyTorch 버전 호환성: autocast('cuda') 또는 autocast()
-            try:
-                # PyTorch 2.0+ (torch.amp) - device 인자 필요
+            # torch.amp.autocast('cuda')는 PyTorch 2.0+, torch.cuda.amp.autocast()는 인자 없음
+            # import된 모듈 경로로 판단
+            if 'torch.amp' in str(autocast.__module__):
+                # torch.amp.autocast (PyTorch 2.0+) - device 인자 필요
                 autocast_ctx = autocast('cuda' if torch.cuda.is_available() else 'cpu')
-            except TypeError:
-                # PyTorch 1.x (torch.cuda.amp) - 인자 없이 호출
+            else:
+                # torch.cuda.amp.autocast (PyTorch 1.x) - 인자 없음
                 autocast_ctx = autocast()
             
             with autocast_ctx:
@@ -390,11 +392,13 @@ def main():
                 continue
             
             # PyTorch 버전 호환성: autocast('cuda') 또는 autocast()
-            try:
-                # PyTorch 2.0+ (torch.amp) - device 인자 필요
+            # torch.amp.autocast('cuda')는 PyTorch 2.0+, torch.cuda.amp.autocast()는 인자 없음
+            # import된 모듈 경로로 판단
+            if 'torch.amp' in str(autocast.__module__):
+                # torch.amp.autocast (PyTorch 2.0+) - device 인자 필요
                 autocast_ctx = autocast('cuda' if torch.cuda.is_available() else 'cpu')
-            except TypeError:
-                # PyTorch 1.x (torch.cuda.amp) - 인자 없이 호출
+            else:
+                # torch.cuda.amp.autocast (PyTorch 1.x) - 인자 없음
                 autocast_ctx = autocast()
             
             with autocast_ctx:
