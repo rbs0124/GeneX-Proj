@@ -130,12 +130,13 @@ class TrainA100Config:
     E4E_CKPT = "./pretrained_models/e4e_ffhq_encode.pt"
     STYLEGAN_CKPT = "./pretrained_models/ffhq.pkl"
     OUTPUT_DIR = "./checkpoints_v3_final"
-    DEVICE = "cuda"
-
-    # [A100 80GB 최적화 설정]
-    BATCH_SIZE = 24
-    ACCUM_STEPS = 1
     
+    # 기본값 (main()에서 환경에 맞게 자동 조정됨)
+    BATCH_SIZE = 4
+    NUM_WORKERS = 2
+    DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    ACCUM_STEPS = 1
     LR = 0.001
     EPOCHS = 50
     SAVE_INTERVAL = 5
@@ -150,12 +151,49 @@ class TrainA100Config:
 
 def main():
     cfg = TrainA100Config()
+    
+    # 환경 자동 감지 및 설정 조정
+    IS_COLAB = os.path.exists('/content') or 'COLAB_GPU' in os.environ
+    cfg.DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    # GPU 메모리에 따른 배치 사이즈 자동 조정
+    if torch.cuda.is_available():
+        gpu_name = torch.cuda.get_device_name(0)
+        gpu_memory_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        
+        if IS_COLAB:
+            # Colab: A100 80GB 기준
+            cfg.BATCH_SIZE = 24
+            cfg.NUM_WORKERS = 8
+        elif gpu_memory_gb >= 24:
+            # 로컬 고사양 GPU (RTX 3090, 4090 등)
+            cfg.BATCH_SIZE = 8
+            cfg.NUM_WORKERS = 4
+        elif gpu_memory_gb >= 12:
+            # 중급 GPU (RTX 3060, 3070 등)
+            cfg.BATCH_SIZE = 4
+            cfg.NUM_WORKERS = 2
+        else:
+            # 저사양 GPU (8GB 이하)
+            cfg.BATCH_SIZE = 2
+            cfg.NUM_WORKERS = 0  # Windows에서는 0 권장
+    else:
+        # CPU만 사용 가능
+        gpu_name = "CPU"
+        gpu_memory_gb = 0
+        cfg.BATCH_SIZE = 1
+        cfg.NUM_WORKERS = 0
+    
     os.makedirs(cfg.OUTPUT_DIR, exist_ok=True)
     scaler = GradScaler()
 
+    # 환경 정보 출력
+    env_type = "Colab" if IS_COLAB else "로컬"
+    
     print(f"============================================================")
-    print(f"GeneX v3.0 Ultimate Training (A100 Edition)")
-    print(f"Batch: {cfg.BATCH_SIZE} | ID Loss: {'ON' if HAS_EVAL_LIBS else 'OFF'}")
+    print(f"GeneX v3.0 Ultimate Training")
+    print(f"환경: {env_type} | GPU: {gpu_name} ({gpu_memory_gb:.1f}GB)")
+    print(f"Batch: {cfg.BATCH_SIZE} | Workers: {cfg.NUM_WORKERS} | ID Loss: {'ON' if HAS_EVAL_LIBS else 'OFF'}")
     print(f"============================================================")
 
     # 1. Dataset
@@ -165,8 +203,15 @@ def main():
         transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
     ])
     dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
-    # A100은 CPU worker를 넉넉히 씁니다.
-    dataloader = DataLoader(dataset, batch_size=cfg.BATCH_SIZE, shuffle=True, num_workers=8, drop_last=True)
+    # 환경에 맞게 num_workers 자동 조정
+    dataloader = DataLoader(
+        dataset, 
+        batch_size=cfg.BATCH_SIZE, 
+        shuffle=True, 
+        num_workers=cfg.NUM_WORKERS, 
+        drop_last=True,
+        pin_memory=True if torch.cuda.is_available() else False
+    )
 
     # 2. Load Models
     print("[1/4] Loading Pretrained Models...")
