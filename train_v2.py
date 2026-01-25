@@ -356,17 +356,18 @@ def main():
                 # inference_v2.py와 동일한 방식 사용 (SCodeInjector 대신)
                 pred_s_list = unflatten_s_code(pred_s_flat, s_dims)
                 pred_s_grouped = group_s_code_by_blocks(G, pred_s_list)
-                
-                try:
-                    # ws=None, styles=pred_s_grouped로 직접 S-space 주입
-                    # 이 방식이 SCodeInjector보다 안정적임
-                    img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='const')
-                except (ValueError, AssertionError) as e:
-                    print(f"⚠️  Warning: G.synthesis 오류, 이 배치 건너뜀: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    continue
-                
+            
+            # G.synthesis는 autocast() 밖에서 호출 (dtype 검증 충돌 방지)
+            # Mixed Precision은 MLP 학습에만 사용하고, 이미지 생성은 float32로
+            try:
+                img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='const', force_fp32=True)
+            except (ValueError, AssertionError) as e:
+                print(f"⚠️  Warning: G.synthesis 오류, 이 배치 건너뜀: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+            
+            with autocast():
                 img_gen_1024 = img_gen_1024.clamp(-1, 1)
 
                 # Resize for Losses
