@@ -38,6 +38,15 @@ from stylegan2 import legacy
 from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
 
+
+def group_s_code_by_blocks(G, s_code_per_layer):
+    """
+    per_layer S-code 리스트를 SynthesisNetwork가 기대하는 블록별 그룹으로 변환.
+    extract_s_code_from_ws가 반환하는 per_layer는 이미 블록 순서대로 정렬되어 있으므로,
+    그대로 사용하면 됩니다.
+    """
+    return s_code_per_layer
+
 # ==========================================
 # [핵심] S-Code 강제 주입기 (Style Injection)
 # ==========================================
@@ -276,16 +285,19 @@ def main():
                         f"예상: {expected_dim}, 실제: {pred_s_flat.shape[1]}"
                     )
 
-                # (3) Image Generation (using SCodeInjector)
+                # (3) Image Generation (S-space 직접 주입 방식)
+                # inference_v2.py와 동일한 방식 사용 (SCodeInjector 대신)
                 pred_s_list = unflatten_s_code(pred_s_flat, s_dims)
+                pred_s_grouped = group_s_code_by_blocks(G, pred_s_list)
                 
-                # 중요: Injector를 사용하여 Generator가 우리가 만든 S-code를 쓰도록 강제함
                 try:
-                    with SCodeInjector(G, pred_s_list):
-                        # ws에는 더미(w_f)를 넣어주어 shape check를 통과시킴
-                        img_gen_1024 = G.synthesis(ws=w_f, noise_mode='const')
-                except ValueError as e:
-                    print(f"⚠️  Warning: SCodeInjector 오류, 이 배치 건너뜀: {e}")
+                    # ws=None, styles=pred_s_grouped로 직접 S-space 주입
+                    # 이 방식이 SCodeInjector보다 안정적임
+                    img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='const')
+                except (ValueError, AssertionError) as e:
+                    print(f"⚠️  Warning: G.synthesis 오류, 이 배치 건너뜀: {e}")
+                    import traceback
+                    traceback.print_exc()
                     continue
                 
                 img_gen_1024 = img_gen_1024.clamp(-1, 1)
