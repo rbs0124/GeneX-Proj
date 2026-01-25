@@ -428,15 +428,17 @@ def main():
                     print(f"⚠️  Warning: NaN/Inf Loss 감지, 이 배치 건너뜀")
                     continue
 
-            # Gradient overflow 체크
+            # Backward pass
             scaler.scale(total_loss).backward()
-            if scaler.isinf() or scaler.isnan():
+            
+            # Gradient overflow 체크 (scaler.step()이 False 반환하면 overflow)
+            # scaler.step()은 unscaled gradient가 inf/nan이면 False를 반환하고 step을 건너뜀
+            if not scaler.step(optimizer):
                 print(f"⚠️  Warning: Gradient overflow 감지, 스킵")
                 scaler.update()
                 optimizer.zero_grad()
                 continue
             
-            scaler.step(optimizer)
             scaler.update()
             optimizer.zero_grad()
 
