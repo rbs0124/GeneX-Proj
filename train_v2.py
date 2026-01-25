@@ -302,7 +302,10 @@ def main():
         logs = {"mse": 0, "cos": 0, "id": 0, "lpips": 0}
         steps = 0
 
-        pbar = tqdm(dataloader, desc=f"Epoch {epoch+1}/{cfg.EPOCHS}")
+        total_batches = len(dataloader)
+        pbar = tqdm(dataloader, desc=f"Epoch {epoch+1}/{cfg.EPOCHS}", 
+                    total=total_batches, unit="batch", 
+                    bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]')
         for batch in pbar:
             # FamilyDataset 반환값 언패킹 (수정된 부분)
             try:
@@ -444,7 +447,10 @@ def main():
             logs["lpips"] += l_lpips.item()
             steps += 1
             
+            # 진행 상황 업데이트 (더 자세한 정보)
             pbar.set_postfix({
+                "Loss": f"{total_loss.item():.4f}",
+                "MSE": f"{l_mse.item():.4f}",
                 "ID": f"{l_id.item():.3f}",
                 "LPIPS": f"{l_lpips.item():.3f}"
             })
