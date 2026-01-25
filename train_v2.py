@@ -126,7 +126,7 @@ def main():
         transforms.ToTensor(),
         transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
     ])
-    dataset = FamilyDataset(csv_path=cfg.MAPPING_CSV, transform=transform)
+    dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
     # A100은 CPU worker를 넉넉히 씁니다.
     dataloader = DataLoader(dataset, batch_size=cfg.BATCH_SIZE, shuffle=True, num_workers=8, drop_last=True)
 
