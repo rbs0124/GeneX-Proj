@@ -431,14 +431,10 @@ def main():
             # Backward pass
             scaler.scale(total_loss).backward()
             
-            # Gradient overflow 체크 (scaler.step()이 False 반환하면 overflow)
-            # scaler.step()은 unscaled gradient가 inf/nan이면 False를 반환하고 step을 건너뜀
-            if not scaler.step(optimizer):
-                print(f"⚠️  Warning: Gradient overflow 감지, 스킵")
-                scaler.update()
-                optimizer.zero_grad()
-                continue
-            
+            # Gradient clipping (overflow 방지)
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            scaler.step(optimizer)
             scaler.update()
             optimizer.zero_grad()
 
