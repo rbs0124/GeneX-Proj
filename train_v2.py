@@ -224,28 +224,28 @@ def main():
 
         pbar = tqdm(dataloader, desc=f"Epoch {epoch+1}/{cfg.EPOCHS}")
         for batch in pbar:
-            # FamilyDataset은 튜플을 반환하므로 언패킹
+            # FamilyDataset 반환값 언패킹 (수정된 부분)
             try:
-                if isinstance(batch, tuple) and len(batch) == 3:
+                # [FIX] list와 tuple 모두 허용 (PyTorch DataLoader는 보통 list를 반환함)
+                if isinstance(batch, (tuple, list)) and len(batch) == 3:
                     img_f, img_m, img_c_real = batch
-                    # None 값 체크
-                    if img_f is None or img_m is None or img_c_real is None:
-                        continue
-                    img_f = img_f.to(cfg.DEVICE)
-                    img_m = img_m.to(cfg.DEVICE)
-                    img_c_real = img_c_real.to(cfg.DEVICE)
                 elif isinstance(batch, dict):
                     img_f = batch.get("father")
                     img_m = batch.get("mother")
                     img_c_real = batch.get("child")
-                    # None 값 체크
-                    if img_f is None or img_m is None or img_c_real is None:
-                        continue
-                    img_f = img_f.to(cfg.DEVICE)
-                    img_m = img_m.to(cfg.DEVICE)
-                    img_c_real = img_c_real.to(cfg.DEVICE)
                 else:
-                    continue  # 알 수 없는 형식 건너뛰기
+                    # 디버깅을 위해 건너뛰는 이유 출력 (필요시 주석 해제)
+                    # print(f"⚠️ Warning: 알 수 없는 배치 형식입니다: {type(batch)}")
+                    continue
+
+                # None 값 체크
+                if img_f is None or img_m is None or img_c_real is None:
+                    continue
+                
+                img_f = img_f.to(cfg.DEVICE)
+                img_m = img_m.to(cfg.DEVICE)
+                img_c_real = img_c_real.to(cfg.DEVICE)
+                
             except (AttributeError, TypeError, KeyError) as e:
                 print(f"⚠️  Warning: 배치 로드 실패, 건너뜀: {e}")
                 continue
