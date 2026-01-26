@@ -184,7 +184,8 @@ def evaluate(args):
     scores = {
         "kin_f": [],
         "kin_m": [],
-        "lpips": []
+        "lpips": [],
+        "sim_gt": []  # KinStyle 방식: 생성 자녀 vs 실제 자녀 (GT Similarity)
     }
     
     print("\n" + "="*60)
@@ -285,7 +286,7 @@ def evaluate(args):
             scores["kin_f"].append(F.cosine_similarity(emb_c, emb_f).item())
             scores["kin_m"].append(F.cosine_similarity(emb_c, emb_m).item())
             
-            # LPIPS
+            # LPIPS 및 GT Similarity (KinStyle 방식)
             if has_gt:
                 # LPIPS는 두 이미지의 크기가 정확히 같아야 함
                 # img_c_gen과 img_c_real의 크기를 맞춤
@@ -306,6 +307,15 @@ def evaluate(args):
                 # LPIPS 계산 (입력은 [-1, 1] 범위여야 함)
                 val_lpips = lpips_metric(img_c_gen, img_c_real_resized).item()
                 scores["lpips"].append(val_lpips)
+                
+                # KinStyle 방식: 실제 자녀와의 코사인 유사도 (GT Similarity)
+                # 실제 자녀 이미지도 FaceNet으로 임베딩 추출
+                face_c_real = F.interpolate((img_c_real + 1) / 2, (160, 160), mode='bilinear', align_corners=False)
+                emb_c_real = facenet(face_c_real)
+                
+                # 생성된 자녀와 실제 자녀 간의 코사인 유사도
+                sim_gt = F.cosine_similarity(emb_c, emb_c_real).item()
+                scores["sim_gt"].append(sim_gt)
 
     # ==================================================================================
     # 결과 리포트
@@ -340,6 +350,17 @@ def evaluate(args):
     else:
         print(f"\n[LPIPS Score]: N/A (Ground Truth 자녀 이미지가 없습니다)")
     
+    # KinStyle 방식: GT Similarity (생성 자녀 vs 실제 자녀)
+    if scores["sim_gt"]:
+        avg_sim_gt = np.mean(scores["sim_gt"])
+        std_sim_gt = np.std(scores["sim_gt"])
+        print(f"\n[GT Similarity] (KinStyle 방식 - 생성 자녀 vs 실제 자녀)")
+        print(f"  Average: {avg_sim_gt:.4f} ± {std_sim_gt:.4f}")
+        print(f"  (측정 샘플 수: {len(scores['sim_gt'])}/{num_samples})")
+        print(f"  💡 해석: 생성된 자녀가 실제 자녀와 얼마나 유사한지 측정")
+    else:
+        print(f"\n[GT Similarity]: N/A (Ground Truth 자녀 이미지가 없습니다)")
+    
     print(f"\n[Generated Images]")
     print(f"  저장 위치: {args.out_dir}")
     print(f"  총 {num_samples}개 이미지 생성됨")
@@ -362,6 +383,11 @@ def evaluate(args):
         f.write(f"Kinship Similarity (Average): {avg_sim_total:.4f}\n")
         if scores["lpips"]:
             f.write(f"\nLPIPS Score: {avg_lpips:.4f} ± {std_lpips:.4f}\n")
+        if scores["sim_gt"]:
+            avg_sim_gt = np.mean(scores["sim_gt"])
+            std_sim_gt = np.std(scores["sim_gt"])
+            f.write(f"\nGT Similarity (KinStyle 방식): {avg_sim_gt:.4f} ± {std_sim_gt:.4f}\n")
+            f.write(f"  - 생성 자녀 vs 실제 자녀 간의 코사인 유사도\n")
         f.write(f"\nGenerated images: {args.out_dir}\n")
     print(f"\n✅ 결과가 저장되었습니다: {result_file}")
 
