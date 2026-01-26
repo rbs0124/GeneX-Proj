@@ -25,6 +25,15 @@ import torch.nn.functional as F
 from torchvision import transforms
 from PIL import Image
 from tqdm import tqdm
+import random
+
+# AUC 계산용
+try:
+    from sklearn.metrics import roc_auc_score
+except ImportError:
+    print("⚠️  경고: sklearn이 설치되지 않아 AUC 계산을 건너뜁니다.")
+    print("   설치 명령어: pip install scikit-learn")
+    roc_auc_score = None
 
 # 외부 라이브러리 (설치 필요: pip install facenet-pytorch lpips)
 try:
@@ -184,9 +193,55 @@ def evaluate(args):
     scores = {
         "kin_f": [],
         "kin_m": [],
+        "kin_neg": [],  # Negative 점수 추가 (가짜 가족)
         "lpips": [],
         "sim_gt": []  # KinStyle 방식: 생성 자녀 vs 실제 자녀 (GT Similarity)
     }
+    
+    # AUC 계산용 리스트 (Positive: 1, Negative: 0)
+    y_true = []  # 정답 레이블 (1=진짜 가족, 0=가짜 가족)
+    y_scores = []  # 코사인 유사도 점수
+    
+    # [수정됨] 가족 단위로 부모 경로 수집 (가족 ID: 폴더명 기준)
+    # { "family_id": {"f": [path1, ...], "m": [path2, ...]} }
+    family_pool = {}
+    
+    print("  - Negative Pair 생성을 위한 데이터셋 인덱싱 중...")
+    for _, row in df.iterrows():
+        f_path = row['father_path']
+        m_path = row['mother_path']
+        
+        # 경로 정규화
+        if f_path.startswith('./'):
+            f_path = f_path[2:]
+        if m_path.startswith('./'):
+            m_path = m_path[2:]
+        f_path = os.path.join(args.data_root, f_path) if args.data_root != "." else f_path
+        m_path = os.path.join(args.data_root, m_path) if args.data_root != "." else m_path
+        f_path = f_path.replace('\\', '/')
+        m_path = m_path.replace('\\', '/')
+        
+        if not (os.path.exists(f_path) and os.path.exists(m_path)):
+            continue
+
+        # 가족 ID 추출 (CSV에 family_id가 있으면 사용, 없으면 폴더명 추론)
+        if 'family_id' in row:
+            fid = str(row['family_id'])
+        else:
+            # 예: data/t6/t6f.png -> t6
+            fid = os.path.basename(os.path.dirname(f_path))
+            
+        if fid not in family_pool:
+            family_pool[fid] = {"f": [], "m": []}
+        
+        # 중복 방지하며 추가
+        if f_path not in family_pool[fid]["f"]:
+            family_pool[fid]["f"].append(f_path)
+        if m_path not in family_pool[fid]["m"]:
+            family_pool[fid]["m"].append(m_path)
+            
+    all_family_ids = list(family_pool.keys())
+    print(f"  - [INFO] 총 {len(all_family_ids)}개의 고유 가족 그룹 식별됨")
     
     print("\n" + "="*60)
     print("평가 시작...")
@@ -223,6 +278,13 @@ def evaluate(args):
             if not os.path.exists(f_path) or not os.path.exists(m_path):
                 print(f"  ⚠️  파일을 찾을 수 없어 스킵: {f_path} 또는 {m_path}")
                 continue
+            
+            # 현재 샘플의 가족 ID
+            if 'family_id' in row:
+                current_fid = str(row['family_id'])
+            else:
+                # 폴더명에서 추론
+                current_fid = os.path.basename(os.path.dirname(f_path))
             
             # 이미지 로드
             try:
@@ -283,8 +345,60 @@ def evaluate(args):
             emb_m = facenet(face_m)
             emb_c = facenet(face_c)
             
-            scores["kin_f"].append(F.cosine_similarity(emb_c, emb_f).item())
-            scores["kin_m"].append(F.cosine_similarity(emb_c, emb_m).item())
+            # Positive pairs (진짜 가족)
+            score_f = F.cosine_similarity(emb_c, emb_f).item()
+            score_m = F.cosine_similarity(emb_c, emb_m).item()
+            
+            scores["kin_f"].append(score_f)
+            scores["kin_m"].append(score_m)
+            
+            # AUC 계산용: Positive pairs 추가
+            y_true.append(1)  # 진짜 아버지
+            y_scores.append(score_f)
+            y_true.append(1)  # 진짜 어머니
+            y_scores.append(score_m)
+            
+            # Negative pairs (가짜 가족) - 가족 ID 기준으로 엄격하게 필터링
+            # 현재 가족 ID가 아닌 다른 가족 ID 리스트 생성
+            other_fids = [fid for fid in all_family_ids if fid != current_fid]
+            
+            if len(other_fids) > 0:
+                # 랜덤하게 다른 가족 하나 선택
+                random_fid = random.choice(other_fids)
+                
+                # 그 가족의 아빠/엄마 중 랜덤 선택
+                if len(family_pool[random_fid]["f"]) > 0 and len(family_pool[random_fid]["m"]) > 0:
+                    wrong_f_path = random.choice(family_pool[random_fid]["f"])
+                    wrong_m_path = random.choice(family_pool[random_fid]["m"])
+                    
+                    try:
+                        # 다른 가족의 부모 이미지 로드
+                        img_wrong_f = transform(Image.open(wrong_f_path).convert("RGB")).unsqueeze(0).to(device)
+                        img_wrong_m = transform(Image.open(wrong_m_path).convert("RGB")).unsqueeze(0).to(device)
+                        
+                        # FaceNet 임베딩 추출
+                        face_wrong_f = F.interpolate((img_wrong_f + 1) / 2, (160, 160), mode='bilinear', align_corners=False)
+                        face_wrong_m = F.interpolate((img_wrong_m + 1) / 2, (160, 160), mode='bilinear', align_corners=False)
+                        
+                        emb_wrong_f = facenet(face_wrong_f)
+                        emb_wrong_m = facenet(face_wrong_m)
+                        
+                        # Negative pairs 점수 계산
+                        score_neg_f = F.cosine_similarity(emb_c, emb_wrong_f).item()
+                        score_neg_m = F.cosine_similarity(emb_c, emb_wrong_m).item()
+                        
+                        # Negative 점수 저장
+                        scores["kin_neg"].append(score_neg_f)
+                        scores["kin_neg"].append(score_neg_m)
+                        
+                        # AUC 계산용: Negative pairs 추가
+                        y_true.append(0)  # 가짜 아버지
+                        y_scores.append(score_neg_f)
+                        y_true.append(0)  # 가짜 어머니
+                        y_scores.append(score_neg_m)
+                    except Exception as e:
+                        # 다른 부모 이미지 로드 실패 시 스킵
+                        pass
             
             # LPIPS 및 GT Similarity (KinStyle 방식)
             if has_gt:
@@ -332,14 +446,23 @@ def evaluate(args):
     std_sim_f = np.std(scores["kin_f"])
     std_sim_m = np.std(scores["kin_m"])
     
+    # Negative 점수 계산
+    avg_neg = np.mean(scores["kin_neg"]) if scores["kin_neg"] else 0.0
+    std_neg = np.std(scores["kin_neg"]) if scores["kin_neg"] else 0.0
+    
     print("\n" + "="*60)
-    print("  Evaluation Results (GeneX v2.0 - CSV Mode)")
+    print("  Evaluation Results (GeneX v2.0 - Fixed AUC)")
     print("="*60)
     print(f"Evaluated Pairs: {num_samples}")
     print(f"\n[Kinship Similarity]")
     print(f"  Father: {avg_sim_f:.4f} ± {std_sim_f:.4f}")
     print(f"  Mother: {avg_sim_m:.4f} ± {std_sim_m:.4f}")
-    print(f"  Average: {avg_sim_total:.4f}")
+    print(f"  Average (Positive): {avg_sim_total:.4f}")
+    
+    if scores["kin_neg"]:
+        print(f"\n[Negative Pairs] (가짜 가족)")
+        print(f"  Average: {avg_neg:.4f} ± {std_neg:.4f}  <-- 낮아야 정상 (0.0 근처)")
+        print(f"  Gap (Pos - Neg): {avg_sim_total - avg_neg:.4f}  <-- 클수록 좋음")
     
     if scores["lpips"]:
         avg_lpips = np.mean(scores["lpips"])
@@ -361,6 +484,41 @@ def evaluate(args):
     else:
         print(f"\n[GT Similarity]: N/A (Ground Truth 자녀 이미지가 없습니다)")
     
+    # AUC (Area Under Curve) 계산
+    if roc_auc_score is not None and len(y_true) > 0 and len(set(y_true)) > 1:
+        try:
+            auc_score = roc_auc_score(y_true, y_scores)
+            print(f"\n" + "="*60)
+            print(f"🔥 [AUC Score] (Area Under ROC Curve)")
+            print("="*60)
+            print(f"  AUC: {auc_score:.4f}")
+            print(f"  (Positive pairs: {y_true.count(1)}개, Negative pairs: {y_true.count(0)}개)")
+            print(f"\n💡 해석:")
+            if auc_score > 0.9:
+                print(f"   ✅ 매우 우수: 진짜 가족과 가짜 가족을 거의 완벽하게 구분")
+            elif auc_score > 0.8:
+                print(f"   ✅ 우수: 진짜 가족과 가짜 가족을 잘 구분")
+            elif auc_score > 0.7:
+                print(f"   ⚠️  보통: 어느 정도 구분 가능")
+            elif auc_score > 0.6:
+                print(f"   ⚠️  낮음: 구분 능력이 부족")
+            else:
+                print(f"   ❌ 매우 낮음: 거의 구분하지 못함 (랜덤 수준)")
+                if scores["kin_neg"]:
+                    print(f"   💡 디버깅: Pos={avg_sim_total:.4f}, Neg={avg_neg:.4f}, Gap={avg_sim_total - avg_neg:.4f}")
+                    if abs(avg_sim_total - avg_neg) < 0.1:
+                        print(f"   ⚠️  Pos와 Neg 점수가 거의 같습니다. 모델이 '평균 얼굴'을 생성하고 있을 수 있습니다.")
+            print(f"\n📊 AUC 설명:")
+            print(f"   - 1.0: 완벽한 구분 (진짜 가족은 항상 높은 점수, 가짜 가족은 항상 낮은 점수)")
+            print(f"   - 0.5: 랜덤 수준 (구분 불가)")
+            print(f"   - 0.0: 완전히 반대로 구분 (이론적으로만 가능)")
+        except Exception as e:
+            print(f"\n⚠️  AUC 계산 실패: {e}")
+    elif roc_auc_score is None:
+        print(f"\n⚠️  AUC 계산 생략: sklearn이 설치되지 않았습니다")
+    else:
+        print(f"\n⚠️  AUC 계산 생략: 충분한 데이터가 없습니다")
+    
     print(f"\n[Generated Images]")
     print(f"  저장 위치: {args.out_dir}")
     print(f"  총 {num_samples}개 이미지 생성됨")
@@ -380,7 +538,10 @@ def evaluate(args):
         f.write(f"Evaluated Pairs: {num_samples}\n")
         f.write(f"\nKinship Similarity (Father): {avg_sim_f:.4f} ± {std_sim_f:.4f}\n")
         f.write(f"Kinship Similarity (Mother): {avg_sim_m:.4f} ± {std_sim_m:.4f}\n")
-        f.write(f"Kinship Similarity (Average): {avg_sim_total:.4f}\n")
+        f.write(f"Kinship Similarity (Average - Positive): {avg_sim_total:.4f}\n")
+        if scores["kin_neg"]:
+            f.write(f"Kinship Similarity (Negative - Fake Family): {avg_neg:.4f} ± {std_neg:.4f}\n")
+            f.write(f"Gap (Pos - Neg): {avg_sim_total - avg_neg:.4f}\n")
         if scores["lpips"]:
             f.write(f"\nLPIPS Score: {avg_lpips:.4f} ± {std_lpips:.4f}\n")
         if scores["sim_gt"]:
@@ -388,6 +549,15 @@ def evaluate(args):
             std_sim_gt = np.std(scores["sim_gt"])
             f.write(f"\nGT Similarity (KinStyle 방식): {avg_sim_gt:.4f} ± {std_sim_gt:.4f}\n")
             f.write(f"  - 생성 자녀 vs 실제 자녀 간의 코사인 유사도\n")
+        if roc_auc_score is not None and len(y_true) > 0 and len(set(y_true)) > 1:
+            try:
+                auc_score = roc_auc_score(y_true, y_scores)
+                f.write(f"\nAUC Score (Area Under ROC Curve): {auc_score:.4f}\n")
+                f.write(f"  - Positive pairs: {y_true.count(1)}개, Negative pairs: {y_true.count(0)}개\n")
+                f.write(f"  - 진짜 가족과 가짜 가족을 구분하는 능력 측정\n")
+                f.write(f"  - 가족 ID 기준으로 엄격하게 필터링된 Negative Pair 사용\n")
+            except:
+                pass
         f.write(f"\nGenerated images: {args.out_dir}\n")
     print(f"\n✅ 결과가 저장되었습니다: {result_file}")
 
