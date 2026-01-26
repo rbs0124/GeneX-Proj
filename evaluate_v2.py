@@ -249,8 +249,21 @@ def evaluate(args):
             
             s_child_flat = fusion(s_f.flat, s_m.flat)
             s_child_list = unflatten_s_code(s_child_flat, s_dims)
-            s_child_grouped = group_s_code_by_blocks(G, s_child_list)
             
+            # 나이 조절: Coarse Layer (0~6번)를 부모 얼굴형과 섞기
+            if args.age_factor > 0.0:
+                s_f_list = unflatten_s_code(s_f.flat, s_dims)
+                s_m_list = unflatten_s_code(s_m.flat, s_dims)
+                
+                # Coarse Layer (0~6번) 교체
+                age_factor = args.age_factor
+                for i in range(min(7, len(s_child_list))):  # 최대 7개 레이어 (Coarse)
+                    # 아빠와 엄마의 얼굴형 평균
+                    parent_structure = (s_f_list[i] + s_m_list[i]) / 2
+                    # 아기 얼굴형에 부모 얼굴형 섞기
+                    s_child_list[i] = s_child_list[i] * (1 - age_factor) + parent_structure * age_factor
+            
+            s_child_grouped = group_s_code_by_blocks(G, s_child_list)
             img_c_gen = G.synthesis(ws=None, styles=s_child_grouped, noise_mode='const')
             
             # 결과 저장 (파일명: family_id_idx.png)
@@ -378,6 +391,13 @@ if __name__ == "__main__":
       --csv_path ./data/validation_aligned_map.csv \\
       --data_root /path/to/data \\
       --out_dir ./output/eval_results
+
+  # 나이 조절 적용 (더 성인스럽게)
+  python evaluate_v2.py \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --csv_path ./data/validation_aligned_map.csv \\
+      --out_dir ./output/eval_results \\
+      --age_factor 0.6
         """
     )
     parser.add_argument("--checkpoint", type=str, required=True,
@@ -390,6 +410,8 @@ if __name__ == "__main__":
                         help="생성된 자녀 이미지 저장 폴더")
     parser.add_argument("--limit", type=int, default=0,
                         help="테스트할 샘플 수 제한 (0=전체, 기본: 0)")
+    parser.add_argument("--age_factor", type=float, default=0.0,
+                        help="나이 조절 강도 (0.0=아기 그대로, 1.0=부모 얼굴형 그대로, 기본: 0.0)")
     
     args = parser.parse_args()
     evaluate(args)

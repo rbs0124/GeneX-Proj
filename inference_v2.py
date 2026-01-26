@@ -245,13 +245,41 @@ def load_image(path: str, cfg: ConfigV2, use_alignment=True):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="GeneX v2.0 inference (W+ -> S -> SplitFusion)")
-    parser.add_argument("--father_path", type=str, required=True)
-    parser.add_argument("--mother_path", type=str, required=True)
+    parser = argparse.ArgumentParser(
+        description="GeneX v2.0 inference (W+ -> S -> SplitFusion)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+사용 예시:
+  # 기본 사용 (아기 버전)
+  python inference_v2.py \\
+      --father_path ./data/father.jpg \\
+      --mother_path ./data/mother.jpg \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --out_image ./output/child.png
+
+  # 나이 조절 적용 (더 성인스럽게, age_factor: 0.0~1.0)
+  python inference_v2.py \\
+      --father_path ./data/father.jpg \\
+      --mother_path ./data/mother.jpg \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --out_image ./output/child_adult.png \\
+      --age_factor 0.6
+
+  # 나이 조절 강도 설명:
+  # - 0.0: 아기 그대로 (기본값)
+  # - 0.3~0.5: 청소년 느낌
+  # - 0.6~0.8: 성인 느낌 (권장)
+  # - 1.0: 부모 얼굴형 그대로
+        """
+    )
+    parser.add_argument("--father_path", type=str, required=True, help="아버지 이미지 경로")
+    parser.add_argument("--mother_path", type=str, required=True, help="어머니 이미지 경로")
     parser.add_argument("--checkpoint", type=str, required=True, help="학습된 SplitFusionBlock 체크포인트 경로")
     parser.add_argument("--dump_dir", type=str, default=None, help="S-code dump output directory (선택)")
     parser.add_argument("--out_image", type=str, default=None, help="생성된 자녀 이미지 저장 경로 (선택)")
     parser.add_argument("--sanity_recon_dir", type=str, default=None, help="부모 S-code로 재합성한 이미지 저장 폴더 (선택)")
+    parser.add_argument("--age_factor", type=float, default=0.0, 
+                        help="나이 조절 강도 (0.0=아기 그대로, 0.6~0.8=성인 느낌 권장, 1.0=부모 얼굴형 그대로, 기본: 0.0)")
     args = parser.parse_args()
 
     cfg = ConfigV2()
@@ -365,10 +393,29 @@ def main():
             save_image(father_recon, os.path.join(args.sanity_recon_dir, "father_recon.png"))
             save_image(mother_recon, os.path.join(args.sanity_recon_dir, "mother_recon.png"))
 
-    # --- (NEW) S_child 주입으로 자녀 이미지 생성 ---
+    # --- (NEW) S_child 주입으로 자녀 이미지 생성 (나이 조절 옵션 포함) ---
     child_img = None
     if args.out_image is not None:
         s_child_list = unflatten_s_code(s_child_flat, s_f.dims)
+        
+        # 나이 조절: Coarse Layer (0~6번)를 부모 얼굴형과 섞기
+        if args.age_factor > 0.0:
+            print(f"[INFO] 나이 조절 적용 중... (age_factor: {args.age_factor:.2f})")
+            s_f_list = unflatten_s_code(s_f.flat, s_f.dims)
+            s_m_list = unflatten_s_code(s_m.flat, s_m.dims)
+            
+            # Coarse Layer (0~6번) 교체
+            # 나이 조절 강도 (0.0 = 아기 그대로, 1.0 = 부모 얼굴형 그대로)
+            age_factor = args.age_factor
+            
+            for i in range(min(7, len(s_child_list))):  # 최대 7개 레이어 (Coarse)
+                # 아빠와 엄마의 얼굴형 평균
+                parent_structure = (s_f_list[i] + s_m_list[i]) / 2
+                # 아기 얼굴형에 부모 얼굴형 섞기
+                s_child_list[i] = s_child_list[i] * (1 - age_factor) + parent_structure * age_factor
+            
+            print(f"[OK] Coarse Layer (0~{min(6, len(s_child_list)-1)}번)에 부모 얼굴형 적용 완료")
+        
         # per_layer를 블록별로 그룹화
         s_child_grouped = group_s_code_by_blocks(G, s_child_list)
         with torch.no_grad():
