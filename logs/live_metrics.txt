@@ -1,0 +1,1 @@
+epoch=21 step=1920/1925 loss=0.5526 latent=0.0979 lpips=0.2353 kl=0.0000 identity=0.3211

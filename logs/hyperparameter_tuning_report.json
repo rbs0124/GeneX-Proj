@@ -1,0 +1,27 @@
+{
+  "timestamp": "2025-11-23T02:45:42.107356",
+  "configs": {
+    "baseline": {
+      "w_latent": 3.0,
+      "w_lpips": 1.0,
+      "w_identity": 0.1,
+      "identity_start_epoch": 10,
+      "identity_max_epoch": 25
+    },
+    "latent_heavy": {
+      "w_latent": 5.0,
+      "w_lpips": 0.5,
+      "w_identity": 0.1,
+      "identity_start_epoch": 10,
+      "identity_max_epoch": 25
+    },
+    "identity_heavy": {
+      "w_latent": 3.0,
+      "w_lpips": 1.0,
+      "w_identity": 0.3,
+      "identity_start_epoch": 10,
+      "identity_max_epoch": 25
+    }
+  },
+  "results": []
+}

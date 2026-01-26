@@ -151,8 +151,8 @@ def run_alignment(raw_dir, aligned_dir, output_size=256, limit=None):
 # 사용 예시
 if __name__ == "__main__":
     # 1. 경로 설정 (사용자 환경에 맞게)
-    RAW_DATA_DIR = './data/FF-Database/train/train'      # 원본 폴더
-    ALIGNED_DATA_DIR = './data/FF-Database-Aligned'     # 정렬된 이미지 저장 폴더
+    RAW_DATA_DIR = './data/FF-Database/validation/validation'      # 원본 폴더
+    ALIGNED_DATA_DIR = './data/validation-aligned-2'     # 정렬된 이미지 저장 폴더
     OUTPUT_SIZE = 256  # 학습용 권장 크기: 256
     
     # 명령줄 인자 지원

@@ -1,0 +1,16 @@
+{
+  "num_samples": 200,
+  "arcface_similarity": {
+    "pred_vs_real": 0.1815640088915825,
+    "pred_vs_father": 0.11483962349593639,
+    "pred_vs_mother": 0.13249978323467076,
+    "real_vs_father": 0.5265149736404419,
+    "real_vs_mother": 0.5764279747009278
+  },
+  "latent_metrics": {
+    "pred_vs_midpoint": 3.791959810256958,
+    "real_vs_midpoint": 8.27578290939331,
+    "pred_vs_real_distance": 7.495838508605957
+  },
+  "fid_score": 101.84521771078681
+}
