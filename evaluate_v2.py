@@ -4,14 +4,14 @@ evaluate_v2.py
 GeneX v2.0 평가 스크립트 (CSV 지원 버전)
 
 기능:
-1. ff_database_map.csv 파일을 읽어 부모-자녀 쌍을 로드
+1. validation_aligned_map.csv 파일을 읽어 부모-자녀 쌍을 로드
 2. GeneX 모델로 자녀 생성
 3. Kinship Score (Cosine Similarity) 및 LPIPS(GT 존재 시) 측정
 
 사용법:
     python evaluate_v2.py \
-        --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \
-        --csv_path ./data/ff_database_map.csv \
+        --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \
+        --csv_path ./data/validation_aligned_map.csv \
         --out_dir ./output/eval_results
 """
 
@@ -359,31 +359,31 @@ if __name__ == "__main__":
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 사용 예시:
-  # 기본 사용 (ff_database_map.csv)
+  # 기본 사용 (validation_aligned_map.csv)
   python evaluate_v2.py \\
-      --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \\
-      --csv_path ./data/ff_database_map.csv \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --csv_path ./data/validation_aligned_map.csv \\
       --out_dir ./output/eval_results
 
   # 샘플 수 제한 (테스트용)
   python evaluate_v2.py \\
-      --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \\
-      --csv_path ./data/ff_database_map.csv \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --csv_path ./data/validation_aligned_map.csv \\
       --out_dir ./output/eval_results \\
       --limit 100
 
   # 다른 데이터 루트 지정
   python evaluate_v2.py \\
-      --checkpoint ./checkpoints_v2/split_fusion_epoch_010.pt \\
-      --csv_path ./data/ff_database_map.csv \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
+      --csv_path ./data/validation_aligned_map.csv \\
       --data_root /path/to/data \\
       --out_dir ./output/eval_results
         """
     )
     parser.add_argument("--checkpoint", type=str, required=True,
                         help="학습된 SplitFusion 체크포인트 경로 (.pt)")
-    parser.add_argument("--csv_path", type=str, default="./data/ff_database_map.csv",
-                        help="CSV 매핑 파일 경로 (기본: ./data/ff_database_map.csv)")
+    parser.add_argument("--csv_path", type=str, default="./data/validation_aligned_map.csv",
+                        help="CSV 매핑 파일 경로 (기본: ./data/validation_aligned_map.csv)")
     parser.add_argument("--data_root", type=str, default=".",
                         help="CSV 내 이미지 경로의 루트 디렉토리 (기본: 현재 디렉토리)")
     parser.add_argument("--out_dir", type=str, default="./output/evaluation_results",
