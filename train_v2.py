@@ -167,15 +167,14 @@ class TrainA100Config:
     
     ACCUM_STEPS = 1
     LR = 0.001
-    EPOCHS = 10  # 빠른 테스트: 10 에포크
+    EPOCHS = 50  # 메인 학습 모드: 50 에포크
     SAVE_INTERVAL = 5
     EARLY_STOP_PATIENCE = 20
-    MAX_SAMPLES = 1000  # 빠른 테스트: 1000개 샘플만 사용
 
     # [Loss 가중치 - 황금 비율]
     W_MSE = 1.0     # 기본 구조 유지
     W_COS = 1.0     # 벡터 방향성
-    W_ID = 0.8      # 얼굴 식별 (가장 중요)
+    W_ID = 0.5      # 얼굴 식별 (가장 중요)
     W_LPIPS = 1.0   # 이미지 품질
 
 
@@ -239,24 +238,8 @@ def main():
         transforms.ToTensor(),
         transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
     ])
-    full_dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
-    
-    # 🔥 빠른 테스트: 1000개 샘플만 사용
-    if len(full_dataset) > cfg.MAX_SAMPLES:
-        print(f"[INFO] 전체 데이터셋: {len(full_dataset)}개")
-        print(f"[INFO] 빠른 테스트 모드: {cfg.MAX_SAMPLES}개 샘플만 사용")
-        import random
-        random.seed(42)  # 재현성을 위한 시드
-        all_indices = list(range(len(full_dataset)))
-        random.shuffle(all_indices)
-        selected_indices = all_indices[:cfg.MAX_SAMPLES]
-        
-        from torch.utils.data import Subset
-        dataset = Subset(full_dataset, selected_indices)
-        print(f"[OK] {len(dataset)}개 샘플로 제한됨")
-    else:
-        dataset = full_dataset
-        print(f"[INFO] 전체 데이터셋 사용: {len(dataset)}개")
+    dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
+    print(f"[INFO] 전체 데이터셋 사용: {len(dataset)}개 샘플")
     
     # 환경에 맞게 num_workers 자동 조정
     dataloader = DataLoader(
@@ -368,7 +351,7 @@ def main():
     
     # [중요] Stddev Loss 가중치 (5.0 추천)
     # S-code의 분산을 유지하여 흐릿함 방지
-    W_STD = 5.0
+    W_STD = 1.0
     
     print(f" - Discriminator Ready. (Input Dim: {total_s_dim}, GAN Weight: {W_GAN}, Std Weight: {W_STD})")
     # ============================================================
