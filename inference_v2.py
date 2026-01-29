@@ -419,7 +419,7 @@ def main():
         # per_layer를 블록별로 그룹화
         s_child_grouped = group_s_code_by_blocks(G, s_child_list)
         with torch.no_grad():
-            child_img = G.synthesis(ws=None, styles=s_child_grouped)
+            child_img = G.synthesis(ws=None, styles=s_child_grouped, noise_mode='random')
             child_img = (child_img.clamp(-1, 1) + 1) / 2
             from torchvision.utils import save_image
             os.makedirs(os.path.dirname(args.out_image), exist_ok=True)

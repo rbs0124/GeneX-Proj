@@ -45,6 +45,30 @@ from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
 
 
+# ==========================================
+# [NEW] Latent Discriminator (S-code 판별자)
+# ==========================================
+class LatentDiscriminator(nn.Module):
+    """
+    S-code 판별자:
+    MLP가 만든 S-code(Fake)와 실제 S-code(Real)의 분포 차이를 감지합니다.
+    """
+    def __init__(self, input_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, 1024),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Dropout(0.3),  # 과적합 방지
+            nn.Linear(1024, 512),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Dropout(0.3),
+            nn.Linear(512, 1)  # 출력: 1(Real) ~ 0(Fake)
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
 def group_s_code_by_blocks(G, s_code_per_layer):
     """
     per_layer S-code 리스트를 SynthesisNetwork가 기대하는 블록별 그룹으로 변환.
@@ -143,15 +167,16 @@ class TrainA100Config:
     
     ACCUM_STEPS = 1
     LR = 0.001
-    EPOCHS = 50
+    EPOCHS = 10  # 빠른 테스트: 10 에포크
     SAVE_INTERVAL = 5
     EARLY_STOP_PATIENCE = 20
+    MAX_SAMPLES = 1000  # 빠른 테스트: 1000개 샘플만 사용
 
     # [Loss 가중치 - 황금 비율]
     W_MSE = 1.0     # 기본 구조 유지
     W_COS = 1.0     # 벡터 방향성
-    W_ID = 1.0      # 얼굴 식별 (가장 중요)
-    W_LPIPS = 0.8   # 이미지 품질
+    W_ID = 0.8      # 얼굴 식별 (가장 중요)
+    W_LPIPS = 1.0   # 이미지 품질
 
 
 def main():
@@ -214,7 +239,25 @@ def main():
         transforms.ToTensor(),
         transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
     ])
-    dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
+    full_dataset = FamilyDataset(mapping_file_path=cfg.MAPPING_CSV, transform=transform)
+    
+    # 🔥 빠른 테스트: 1000개 샘플만 사용
+    if len(full_dataset) > cfg.MAX_SAMPLES:
+        print(f"[INFO] 전체 데이터셋: {len(full_dataset)}개")
+        print(f"[INFO] 빠른 테스트 모드: {cfg.MAX_SAMPLES}개 샘플만 사용")
+        import random
+        random.seed(42)  # 재현성을 위한 시드
+        all_indices = list(range(len(full_dataset)))
+        random.shuffle(all_indices)
+        selected_indices = all_indices[:cfg.MAX_SAMPLES]
+        
+        from torch.utils.data import Subset
+        dataset = Subset(full_dataset, selected_indices)
+        print(f"[OK] {len(dataset)}개 샘플로 제한됨")
+    else:
+        dataset = full_dataset
+        print(f"[INFO] 전체 데이터셋 사용: {len(dataset)}개")
+    
     # 환경에 맞게 num_workers 자동 조정
     dataloader = DataLoader(
         dataset, 
@@ -302,6 +345,34 @@ def main():
     model = SplitFusionBlock(s_dims, split_spec).to(cfg.DEVICE).train()
     optimizer = optim.Adam(model.parameters(), lr=cfg.LR, weight_decay=1e-4)
 
+    # ============================================================
+    # 🔥 [NEW] 판별자(Discriminator) 초기화 (Adversarial Training)
+    # ============================================================
+    print("[3.5/4] Initializing Discriminator for Adversarial Training...")
+    
+    # S-code의 전체 차원 수 계산
+    total_s_dim = sum(s_dims)
+    
+    # 판별자 생성
+    discriminator = LatentDiscriminator(total_s_dim).to(cfg.DEVICE).train()
+    
+    # 판별자용 옵티마이저 (Generator보다 학습률을 절반으로 낮춤)
+    opt_D = optim.Adam(discriminator.parameters(), lr=cfg.LR * 0.5, betas=(0.5, 0.999))
+    
+    # GAN Loss 함수 (BCEWithLogitsLoss 추천)
+    criterion_gan = nn.BCEWithLogitsLoss()
+    
+    # [중요] GAN Loss 가중치 (0.05 ~ 0.1 추천)
+    # 너무 크면 이미지가 깨지고, 너무 작으면 효과가 없음
+    W_GAN = 0.05
+    
+    # [중요] Stddev Loss 가중치 (5.0 추천)
+    # S-code의 분산을 유지하여 흐릿함 방지
+    W_STD = 5.0
+    
+    print(f" - Discriminator Ready. (Input Dim: {total_s_dim}, GAN Weight: {W_GAN}, Std Weight: {W_STD})")
+    # ============================================================
+
     # 4. Training Loop
     print(f"[4/4] Start Training Loop ({cfg.EPOCHS} Epochs)...")
     
@@ -311,7 +382,8 @@ def main():
 
     for epoch in range(cfg.EPOCHS):
         optimizer.zero_grad()
-        logs = {"mse": 0, "cos": 0, "id": 0, "lpips": 0}
+        opt_D.zero_grad()  # Discriminator 옵티마이저도 초기화
+        logs = {"mse": 0, "cos": 0, "id": 0, "lpips": 0, "gan": 0, "d_loss": 0, "std": 0}
         steps = 0
 
         total_batches = len(dataloader)
@@ -377,6 +449,34 @@ def main():
                         f"예상: {expected_dim}, 실제: {pred_s_flat.shape[1]}"
                     )
 
+                # ============================================================
+                # 🔥 [NEW] Adversarial Training (GAN Logic)
+                # ============================================================
+                
+                # --- A. 판별자(D) 학습 ---
+                # Real 데이터: 실제 자녀 이미지에서 추출한 S-code
+                real_s = s_c_target.flat.detach()
+                # Fake 데이터: MLP가 예측한 S-code (detach로 G로 가는 그래디언트 차단)
+                fake_s_detached = pred_s_flat.detach()
+
+                # 1. Real 판별
+                d_real_logits = discriminator(real_s)
+                loss_d_real = criterion_gan(d_real_logits, torch.ones_like(d_real_logits))
+                
+                # 2. Fake 판별
+                d_fake_logits = discriminator(fake_s_detached)
+                loss_d_fake = criterion_gan(d_fake_logits, torch.zeros_like(d_fake_logits))
+                
+                # 3. D Loss 계산
+                loss_d = (loss_d_real + loss_d_fake) * 0.5
+                
+                # --- B. 생성자(G) 학습용 Adversarial Loss 계산 ---
+                # 판별자를 속이는 방향으로 학습 (Target = 1)
+                # 이번에는 detach하지 않은 pred_s_flat을 넣어서 그래디언트가 MLP로 흐르게 함
+                d_fake_logits_for_g = discriminator(pred_s_flat)
+                loss_g_adv = criterion_gan(d_fake_logits_for_g, torch.ones_like(d_fake_logits_for_g))
+                # ============================================================
+
                 # (3) Image Generation (S-space 직접 주입 방식)
                 # inference_v2.py와 동일한 방식 사용 (SCodeInjector 대신)
                 pred_s_list = unflatten_s_code(pred_s_flat, s_dims)
@@ -384,8 +484,10 @@ def main():
             
             # G.synthesis는 autocast() 밖에서 호출 (dtype 검증 충돌 방지)
             # Mixed Precision은 MLP 학습에만 사용하고, 이미지 생성은 float32로
+            # 🔥 [수정] noise_mode를 'random'으로 변경하여 텍스처 학습 유도
+            # 학습 중 다양한 노이즈를 경험하게 하여 피부 질감(모공, 잡티)을 학습
             try:
-                img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='const', force_fp32=True)
+                img_gen_1024 = G.synthesis(ws=None, styles=pred_s_grouped, noise_mode='random', force_fp32=True)
             except (ValueError, AssertionError) as e:
                 print(f"⚠️  Warning: G.synthesis 오류, 이 배치 건너뜀: {e}")
                 import traceback
@@ -420,6 +522,11 @@ def main():
                 # (4) Losses
                 l_mse = F.mse_loss(pred_s_flat, s_c_target.flat)
                 l_cos = 1.0 - F.cosine_similarity(pred_s_flat, s_c_target.flat, dim=1).mean()
+                
+                # 🔥 [추가] Stddev Loss: S-code가 쪼그라드는 것 방지
+                # 예측된 S-code의 표준편차가 타겟(실제 자녀)과 비슷해지도록 강제
+                # 각 샘플별로 표준편차를 계산하여 L1 Loss로 비교
+                l_std = F.l1_loss(pred_s_flat.std(dim=1), s_c_target.flat.std(dim=1))
 
                 l_id = torch.tensor(0.0, device=cfg.DEVICE)
                 l_lpips = torch.tensor(0.0, device=cfg.DEVICE)
@@ -453,10 +560,13 @@ def main():
                         print(f"⚠️  Warning: LPIPS Loss 계산 실패: {e}")
                         l_lpips = torch.tensor(0.0, device=cfg.DEVICE)
 
+                # [NEW] Total Loss에 GAN Loss + Stddev Loss 추가
                 total_loss = (cfg.W_MSE * l_mse) + \
                              (cfg.W_COS * l_cos) + \
                              (cfg.W_ID * l_id) + \
-                             (cfg.W_LPIPS * l_lpips)
+                             (cfg.W_LPIPS * l_lpips) + \
+                             (W_GAN * loss_g_adv) + \
+                             (W_STD * l_std)  # <--- 🔥 Stddev Loss 추가!
                 
                 # NaN Loss 체크
                 if torch.isnan(total_loss) or torch.isinf(total_loss):
@@ -464,6 +574,13 @@ def main():
                     continue
 
             # Backward pass
+            # 1. Discriminator 학습 (먼저)
+            scaler.scale(loss_d).backward()
+            scaler.step(opt_D)
+            scaler.update()
+            opt_D.zero_grad()
+            
+            # 2. Generator (Fusion MLP) 학습
             scaler.scale(total_loss).backward()
             
             # Gradient clipping (overflow 방지)
@@ -477,6 +594,9 @@ def main():
             logs["cos"] += l_cos.item()
             logs["id"] += l_id.item()
             logs["lpips"] += l_lpips.item()
+            logs["gan"] += loss_g_adv.item()
+            logs["d_loss"] += loss_d.item()
+            logs["std"] += l_std.item()
             steps += 1
             
             # 진행 상황 업데이트 (더 자세한 정보)
@@ -484,7 +604,10 @@ def main():
                 "Loss": f"{total_loss.item():.4f}",
                 "MSE": f"{l_mse.item():.4f}",
                 "ID": f"{l_id.item():.3f}",
-                "LPIPS": f"{l_lpips.item():.3f}"
+                "LPIPS": f"{l_lpips.item():.3f}",
+                "GAN": f"{loss_g_adv.item():.4f}",  # 화면에 GAN Loss 표시
+                "STD": f"{l_std.item():.4f}",       # 화면에 Stddev Loss 표시
+                "D_Loss": f"{loss_d.item():.4f}"    # 화면에 D Loss 표시
             })
 
         # Division by Zero 방지
@@ -496,9 +619,12 @@ def main():
         avg_cos = logs["cos"] / steps
         avg_id = logs["id"] / steps
         avg_lpips = logs["lpips"] / steps
+        avg_gan = logs["gan"] / steps
+        avg_d_loss = logs["d_loss"] / steps
+        avg_std = logs["std"] / steps
 
-        avg_total = avg_mse + avg_cos + avg_id + avg_lpips
-        print(f"[Epoch {epoch+1:02d}] Total={avg_total:.4f} | MSE={avg_mse:.4f} | Cos={avg_cos:.4f} | ID={avg_id:.4f} | LPIPS={avg_lpips:.4f}")
+        avg_total = avg_mse + avg_cos + avg_id + avg_lpips + (W_GAN * avg_gan) + (W_STD * avg_std)
+        print(f"[Epoch {epoch+1:02d}] Total={avg_total:.4f} | MSE={avg_mse:.4f} | Cos={avg_cos:.4f} | ID={avg_id:.4f} | LPIPS={avg_lpips:.4f} | GAN={avg_gan:.4f} | STD={avg_std:.4f} | D_Loss={avg_d_loss:.4f}")
 
         # Early Stopping 체크
         if avg_total < best_loss:

@@ -202,6 +202,9 @@ def evaluate(args):
     y_true = []  # 정답 레이블 (1=진짜 가족, 0=가짜 가족)
     y_scores = []  # 코사인 유사도 점수
     
+    # 메타데이터 저장용 (부모 정보 추적)
+    metadata_list = []
+    
     # [수정됨] 가족 단위로 부모 경로 수집 (가족 ID: 폴더명 기준)
     # { "family_id": {"f": [path1, ...], "m": [path2, ...]} }
     family_pool = {}
@@ -329,10 +332,39 @@ def evaluate(args):
             s_child_grouped = group_s_code_by_blocks(G, s_child_list)
             img_c_gen = G.synthesis(ws=None, styles=s_child_grouped, noise_mode='const')
             
-            # 결과 저장 (파일명: family_id_idx.png)
+            # 결과 저장 (파일명에 부모 정보 포함)
             family_id = row.get('family_id', idx)
-            save_name = f"{family_id}_{idx}.png"
-            tensor2im(img_c_gen[0]).save(os.path.join(args.out_dir, save_name))
+            
+            # 부모 파일명에서 확장자 제거하고 안전하게 만들기
+            def sanitize_filename(name):
+                """파일명에서 특수문자 제거 및 길이 제한"""
+                # 특수문자 제거 (알파벳, 숫자, 언더스코어, 하이픈만 허용)
+                import re
+                name = re.sub(r'[^a-zA-Z0-9_-]', '_', name)
+                # 길이 제한 (Windows 파일명 길이 제한 고려)
+                max_len = 15
+                if len(name) > max_len:
+                    name = name[:max_len]
+                return name
+            
+            father_basename = sanitize_filename(os.path.splitext(os.path.basename(f_path))[0])
+            mother_basename = sanitize_filename(os.path.splitext(os.path.basename(m_path))[0])
+            
+            # 파일명 형식: {family_id}_{idx}_f{father}_m{mother}.png
+            save_name = f"{family_id}_{idx}_f{father_basename}_m{mother_basename}.png"
+            save_path = os.path.join(args.out_dir, save_name)
+            tensor2im(img_c_gen[0]).save(save_path)
+            
+            # 메타데이터 저장
+            metadata_list.append({
+                "generated_image": save_name,
+                "family_id": family_id,
+                "father_path": row['father_path'],
+                "mother_path": row['mother_path'],
+                "child_path": row.get('child_path', ''),
+                "father_similarity": None,  # 나중에 채워짐
+                "mother_similarity": None,  # 나중에 채워짐
+            })
             
             # --- Metrics ---
             # Kinship (Cosine Sim)
@@ -351,6 +383,11 @@ def evaluate(args):
             
             scores["kin_f"].append(score_f)
             scores["kin_m"].append(score_m)
+            
+            # 메타데이터에 유사도 점수 추가
+            if metadata_list:
+                metadata_list[-1]["father_similarity"] = score_f
+                metadata_list[-1]["mother_similarity"] = score_m
             
             # AUC 계산용: Positive pairs 추가
             y_true.append(1)  # 진짜 아버지
@@ -560,6 +597,14 @@ def evaluate(args):
                 pass
         f.write(f"\nGenerated images: {args.out_dir}\n")
     print(f"\n✅ 결과가 저장되었습니다: {result_file}")
+    
+    # 메타데이터 CSV 파일 저장
+    if metadata_list:
+        metadata_df = pd.DataFrame(metadata_list)
+        metadata_csv = os.path.join(args.out_dir, "image_metadata.csv")
+        metadata_df.to_csv(metadata_csv, index=False, encoding='utf-8')
+        print(f"✅ 메타데이터 CSV 저장 완료: {metadata_csv}")
+        print(f"   - 총 {len(metadata_df)}개 이미지의 부모 정보 포함")
 
 
 if __name__ == "__main__":
