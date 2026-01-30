@@ -166,16 +166,16 @@ class TrainA100Config:
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     ACCUM_STEPS = 1
-    LR = 0.001
-    EPOCHS = 30  # 메인 학습 모드: 50 에포크
-    SAVE_INTERVAL = 1
+    LR = 0.0001
+    EPOCHS = 50  # 메인 학습 모드: 50 에포크
+    SAVE_INTERVAL = 2
     EARLY_STOP_PATIENCE = 20
 
     # [Loss 가중치 - 황금 비율]
     W_MSE = 1.0     # 기본 구조 유지
     W_COS = 1.0     # 벡터 방향성
-    W_ID = 1.5      # 얼굴 식별 (가장 중요)
-    W_LPIPS = 2.0   # 이미지 품질
+    W_ID = 0.8      # 얼굴 식별 (가장 중요)
+    W_LPIPS = 0.8   # 이미지 품질
 
 
 def main():
@@ -362,11 +362,11 @@ def main():
     
     # [중요] GAN Loss 가중치 (0.05 ~ 0.1 추천)
     # 너무 크면 이미지가 깨지고, 너무 작으면 효과가 없음
-    W_GAN = 0.05
+    W_GAN = 0.01
     
     # [중요] Stddev Loss 가중치 (5.0 추천)
     # S-code의 분산을 유지하여 흐릿함 방지
-    W_STD = 3.0
+    W_STD = 1.0
     
     print(f" - Discriminator Ready. (Input Dim: {total_s_dim}, GAN Weight: {W_GAN}, Std Weight: {W_STD})")
     # ============================================================
