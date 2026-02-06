@@ -32,3 +32,69 @@ __pycache__/
 
 # 로그 파일
 *.log
+
+# 불필요한 파일들
+# 구버전 스크립트
+train.py
+train.py.backup
+inference.py
+evaluation.py
+evaluate_single.py
+my_models.py
+
+# 디버그/테스트 스크립트
+debug_check.py
+debug_result.png
+test_*.py
+check_*.py
+analyze_*.py
+final_checklist.py
+hyperparameter_tuning.py
+read_evaluation_results.py
+logging_script.py
+
+# 일회성 유틸리티 스크립트
+build_map.py
+update_csv_for_aligned.py
+align_images.py
+
+# 임시/로그 파일
+*.txt
+!requirements.txt
+align_faces.log
+evaluation_results_report.txt
+tsettset_grid.png
+
+# 생성된 샘플 이미지
+generated_samples/
+output/eval_results/*.png
+output/eval_results/*.txt
+!output/eval_results/.gitkeep
+
+# 체크포인트 (최종 모델만 제외)
+checkpoints/
+checkpoints_v3_final/
+!checkpoints_v3_final/split_fusion_best.pt
+
+# 테스트 이미지
+aligned_faces/
+raw_photos/
+
+# 중복 데이터 파일
+*.zip
+data.zip
+FF-Database-Aligned.zip
+data/*.backup
+
+# 과도한 문서 파일 (선택적 - 필요시 주석 해제)
+# COLAB_CELL_DIVISION_GUIDE.md
+# COLAB_CHECKPOINT_GUIDE.md
+# COLAB_EVALUATION_GUIDE.md
+# COLAB_FIX_DEPENDENCIES.md
+# COLAB_QUICK_START.md
+# COLAB_RUNTIME_RESTART_GUIDE.md
+# COLAB_V2_SETUP.md
+# EVALUATION_GUIDE.md
+# EVALUATION_METRICS_REPORT.md
+# ALIGNED_PT_TRAINING_CONDITIONS.md
+# novel/
