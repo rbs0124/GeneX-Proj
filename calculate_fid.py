@@ -11,6 +11,9 @@ GeneX 모델의 FID (Fréchet Inception Distance) 자동 계산 스크립트
 """
 
 import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
+import os
 import sys
 import argparse
 import pandas as pd

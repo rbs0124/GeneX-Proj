@@ -174,11 +174,14 @@ def evaluate(args):
         return
     
     df = pd.read_csv(args.csv_path)
+    total_samples = len(df)
     
     # 테스트용으로 일부만 사용할 경우 (옵션)
     if args.limit > 0:
         df = df.head(args.limit)
-        print(f"  - [INFO] 테스트 샘플 수 제한: {args.limit}개")
+        print(f"  - [INFO] 테스트 샘플 수 제한: {args.limit}개 (전체: {total_samples}개)")
+    else:
+        print(f"  - [INFO] 전체 샘플 사용: {total_samples}개")
     
     print(f"  - [OK] CSV 데이터셋 로드 완료: {len(df)}개 샘플")
     
@@ -613,30 +616,30 @@ if __name__ == "__main__":
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 사용 예시:
-  # 기본 사용 (validation_aligned_map.csv)
+  # 기본 사용 (전체 352개 샘플 평가)
   python evaluate_v2.py \\
       --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
-      --csv_path ./data/validation_aligned_map.csv \\
+      --csv_path ./data/validation_aligned_map_v2.csv \\
       --out_dir ./output/eval_results
 
-  # 샘플 수 제한 (테스트용)
+  # 샘플 수 제한 (테스트용, 예: 100개만)
   python evaluate_v2.py \\
       --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
-      --csv_path ./data/validation_aligned_map.csv \\
+      --csv_path ./data/validation_aligned_map_v2.csv \\
       --out_dir ./output/eval_results \\
       --limit 100
 
   # 다른 데이터 루트 지정
   python evaluate_v2.py \\
       --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
-      --csv_path ./data/validation_aligned_map.csv \\
+      --csv_path ./data/validation_aligned_map_v2.csv \\
       --data_root /path/to/data \\
       --out_dir ./output/eval_results
 
-  # 나이 조절 적용 (더 성인스럽게)
+  # 나이 조절 적용 (더 성인스럽게, 전체 352개 평가)
   python evaluate_v2.py \\
       --checkpoint ./checkpoints_v3_final/split_fusion_best.pt \\
-      --csv_path ./data/validation_aligned_map.csv \\
+      --csv_path ./data/validation_aligned_map_v2.csv \\
       --out_dir ./output/eval_results \\
       --age_factor 0.6
         """
@@ -650,7 +653,7 @@ if __name__ == "__main__":
     parser.add_argument("--out_dir", type=str, default="./output/evaluation_results",
                         help="생성된 자녀 이미지 저장 폴더")
     parser.add_argument("--limit", type=int, default=0,
-                        help="테스트할 샘플 수 제한 (0=전체, 기본: 0)")
+                        help="테스트할 샘플 수 제한 (0=전체 사용, 기본: 0=전체 352개)")
     parser.add_argument("--age_factor", type=float, default=0.0,
                         help="나이 조절 강도 (0.0=아기 그대로, 1.0=부모 얼굴형 그대로, 기본: 0.0)")
     
