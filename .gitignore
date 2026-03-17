@@ -71,6 +71,9 @@ output/eval_results/*.png
 output/eval_results/*.txt
 !output/eval_results/.gitkeep
 
+# KinStyle 및 기타 대량 출력 이미지
+output/kinstyle_baseline_results*/
+
 # 체크포인트 (최종 모델만 제외)
 checkpoints/
 checkpoints_v3_final/

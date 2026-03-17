@@ -91,13 +91,15 @@ def count_images(directory):
     return count
 
 
-def calculate_fid_with_pytorch_fid(real_dir, generated_dir):
+def calculate_fid_with_pytorch_fid(real_dir, generated_dir, batch_size=50, device='cuda'):
     """
     pytorch-fid를 사용하여 FID 계산
     
     Args:
         real_dir: 실제 이미지 폴더
         generated_dir: 생성된 이미지 폴더
+        batch_size: 배치 크기 (메모리 부족 시 줄이기, 기본: 50)
+        device: 사용할 디바이스 ('cuda' 또는 'cpu', 기본: 'cuda')
     """
     print(f"\n[2/3] FID 계산 준비 중...")
     
@@ -123,12 +125,19 @@ def calculate_fid_with_pytorch_fid(real_dir, generated_dir):
     print(f"\n[3/3] pytorch-fid로 FID 계산 중...")
     print(f"  실제 이미지 폴더: {real_dir}")
     print(f"  생성된 이미지 폴더: {generated_dir}")
+    print(f"  배치 크기: {batch_size}")
+    print(f"  디바이스: {device}")
     print(f"  (이 작업은 몇 분 걸릴 수 있습니다...)")
     
     try:
-        # pytorch-fid 실행
+        # pytorch-fid 실행 (배치 크기 및 디바이스 옵션 추가)
+        cmd = ['python', '-m', 'pytorch_fid', real_dir, generated_dir, '--batch-size', str(batch_size)]
+        if device == 'cpu':
+            cmd.append('--device')
+            cmd.append('cpu')
+        
         result = subprocess.run(
-            ['python', '-m', 'pytorch_fid', real_dir, generated_dir],
+            cmd,
             capture_output=True,
             text=True,
             check=True
@@ -174,9 +183,18 @@ def calculate_fid_with_pytorch_fid(real_dir, generated_dir):
     except subprocess.CalledProcessError as e:
         print(f"❌ 오류: pytorch-fid 실행 실패")
         print(f"   에러 메시지: {e.stderr}")
-        print(f"\n💡 해결 방법:")
-        print(f"   1. pytorch-fid가 설치되어 있는지 확인: pip install pytorch-fid")
-        print(f"   2. 이미지 폴더 경로가 올바른지 확인")
+        
+        # CUDA out of memory 에러 감지
+        if "CUDA out of memory" in e.stderr or "out of memory" in e.stderr.lower():
+            print(f"\n💡 GPU 메모리 부족 감지!")
+            print(f"   해결 방법:")
+            print(f"   1. 배치 크기를 더 줄여서 재시도: --batch_size 10 또는 --batch_size 5")
+            print(f"   2. CPU로 실행: --device cpu (느리지만 메모리 문제 없음)")
+            print(f"   3. 다른 프로그램을 종료하여 GPU 메모리 확보")
+        else:
+            print(f"\n💡 해결 방법:")
+            print(f"   1. pytorch-fid가 설치되어 있는지 확인: pip install pytorch-fid")
+            print(f"   2. 이미지 폴더 경로가 올바른지 확인")
         return None
     except FileNotFoundError:
         print(f"❌ 오류: pytorch-fid를 찾을 수 없습니다.")
@@ -224,6 +242,10 @@ def main():
                         help="CSV 내 이미지 경로의 루트 디렉토리 (기본: 현재 디렉토리)")
     parser.add_argument("--cleanup", action="store_true",
                         help="계산 후 임시 폴더 삭제 (--temp_real_dir 사용 시)")
+    parser.add_argument("--batch_size", type=int, default=50,
+                        help="배치 크기 (GPU 메모리 부족 시 줄이기, 기본: 50, 권장: 10-20)")
+    parser.add_argument("--device", type=str, default="cuda", choices=["cuda", "cpu"],
+                        help="사용할 디바이스 (기본: cuda, 메모리 부족 시: cpu)")
     
     args = parser.parse_args()
     
@@ -252,7 +274,9 @@ def main():
         sys.exit(1)
     
     # FID 계산
-    fid_value = calculate_fid_with_pytorch_fid(real_dir, args.generated_dir)
+    fid_value = calculate_fid_with_pytorch_fid(real_dir, args.generated_dir, 
+                                               batch_size=args.batch_size, 
+                                               device=args.device)
     
     # 임시 폴더 정리
     if args.cleanup and args.real_dir is None and os.path.exists(args.temp_real_dir):
