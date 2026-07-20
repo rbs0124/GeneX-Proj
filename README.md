@@ -124,3 +124,51 @@ CUDA 코드 컴파일을 위해 **Visual Studio Build Tools 2019**를 설치합�
     ```bash
     python train.py
     ```
+
+---
+
+## 🕐 나이 조정 / 성별 조건화 (Age Adjustment / Gender Conditioning)
+
+장기 실종 아동의 "현재 나이대 얼굴"을 재구성하기 위한 **추론 후처리(post-hoc)** 기능.
+SplitFusionBlock은 재학습하지 않으며, 학습된 s_child에 사전학습된 잠재공간 방향벡터를
+더하는 방식으로 동작한다. 자세한 원리는 [age_gender_utils.py](age_gender_utils.py) 상단
+docstring 참고.
+
+### 필요한 사전학습 자산
+
+| 용도 | 파일 | 출처 | 비고 |
+|---|---|---|---|
+| 나이 방향벡터 (W+) | `e4e/editings/interfacegan_directions/age.pt` | [encoder4editing 공식 저장소](https://github.com/omertov/encoder4editing) | 리포에 이미 포함됨 |
+| 성별 방향벡터 (W+) | `pretrained_models/gender.npy` | [InterFaceGAN 공식 저장소](https://github.com/genforce/interfacegan) | 리포에 이미 포함됨 |
+| 나이 추정 모델 (캘리브레이션용) | InsightFace `buffalo_l` | `pip install insightface onnxruntime` | 최초 실행 시 자동 다운로드 |
+
+방향벡터 파일이 없다면 위 저장소에서 내려받아 표에 적힌 경로에 배치하면 된다.
+
+### 사용 순서
+
+1. **(최초 1회, GPU 권장)** 나이 스칼라 ↔ 실제 나이 차이(년) 캘리브레이션:
+   ```bash
+   pip install insightface onnxruntime   # 또는 onnxruntime-gpu
+   python calibrate_age_direction.py --num_samples 200
+   ```
+   완료되면 `pretrained_models/age_calibration.json`이 생성된다.
+
+2. **방향벡터 동작 확인 (시각 검증)**:
+   ```bash
+   python verify_age_gender_directions.py \
+       --checkpoint ./checkpoints_v3_final/split_fusion_best6.pt \
+       --father ./data/t1/t1f.png --mother ./data/t1/t1m.png \
+       --out_dir ./output/direction_check
+   ```
+   `age_sweep.png`(나이 0,+1,+2,...) / `gender_sweep.png`(none/male/female)가 생성된다.
+
+3. **평가/추론에 적용**:
+   ```bash
+   python evaluate_v2.py \
+       --checkpoint ./checkpoints_v3_final/split_fusion_best6.pt \
+       --csv_path ./data/validation_aligned_map_v2.csv \
+       --out_dir ./output/eval_results \
+       --age_diff_years 7.0 \
+       --gender female
+   ```
+   `--age_diff_years`, `--gender`를 지정하지 않으면(기본값) 기존 동작과 완전히 동일하다.

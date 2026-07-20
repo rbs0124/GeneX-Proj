@@ -52,6 +52,13 @@ from stylegan2.training.networks import Generator  # 수정된 networks.py 사�
 
 from s_space import extract_s_code_from_ws, unflatten_s_code
 from my_models_v2 import SplitFusionBlock, SplitSpec
+from age_gender_utils import (
+    get_s_space_direction,
+    apply_age_direction,
+    apply_known_gender,
+    AgeCalibration,
+    DirectionPaths,
+)
 
 # ==================================================================================
 # 설정 및 모델 로드
@@ -162,11 +169,29 @@ def group_s_code_by_blocks(G, s_code_per_layer):
 
 def evaluate(args):
     device = EvalConfig.DEVICE
-    
+
     # 1. 모델 로드
     e4e, G, fusion, s_dims = load_genex_models(args.checkpoint, device)
     facenet, lpips_metric = load_metrics_models(device)
-    
+
+    # 1.5 나이 조정 / 성별 조건화용 방향벡터 로드 (선택적, 기본 동작에는 영향 없음)
+    age_direction_s = None
+    age_calibration = None
+    gender_direction_s = None
+    if args.age_diff_years != 0.0:
+        print(f"  - [나이 조정] 방향벡터 로드 중... (age_diff_years={args.age_diff_years})")
+        age_direction_s = get_s_space_direction(
+            G, args.age_direction_path, device, cache_path=DirectionPaths.AGE_S_CACHE
+        )
+        age_calibration = AgeCalibration.load(args.age_calibration)
+        print(f"    캘리브레이션: {age_calibration.num_samples}개 샘플로 피팅됨 "
+              f"(slope={age_calibration.slope:.4f}, intercept={age_calibration.intercept:.4f})")
+    if args.gender != "none":
+        print(f"  - [성별 조건화] 방향벡터 로드 중... (gender={args.gender})")
+        gender_direction_s = get_s_space_direction(
+            G, args.gender_direction_path, device, cache_path=DirectionPaths.GENDER_S_CACHE
+        )
+
     # 2. CSV 데이터 로드
     print("[3/3] 테스트 데이터셋 로딩 중...")
     if not os.path.exists(args.csv_path):
@@ -312,18 +337,18 @@ def evaluate(args):
             # --- Generation ---
             _, w_f = e4e(img_f, randomize_noise=False, return_latents=True)
             _, w_m = e4e(img_m, randomize_noise=False, return_latents=True)
-            
+
             s_f = extract_s_code_from_ws(G, w_f)
             s_m = extract_s_code_from_ws(G, w_m)
-            
+
             s_child_flat = fusion(s_f.flat, s_m.flat)
             s_child_list = unflatten_s_code(s_child_flat, s_dims)
-            
+
             # 나이 조절: Coarse Layer (0~6번)를 부모 얼굴형과 섞기
             if args.age_factor > 0.0:
                 s_f_list = unflatten_s_code(s_f.flat, s_dims)
                 s_m_list = unflatten_s_code(s_m.flat, s_dims)
-                
+
                 # Coarse Layer (0~6번) 교체
                 age_factor = args.age_factor
                 for i in range(min(7, len(s_child_list))):  # 최대 7개 레이어 (Coarse)
@@ -331,13 +356,24 @@ def evaluate(args):
                     parent_structure = (s_f_list[i] + s_m_list[i]) / 2
                     # 아기 얼굴형에 부모 얼굴형 섞기
                     s_child_list[i] = s_child_list[i] * (1 - age_factor) + parent_structure * age_factor
-            
+
+            # --- 나이 조정 (실종 당시 나이 vs 현재 추정 나이의 차이를 반영) ---
+            if age_direction_s is not None:
+                scalar = age_calibration.years_to_scalar(args.age_diff_years)
+                s_child_list = apply_age_direction(s_child_list, age_direction_s, scalar)
+
+            # --- 성별 조건화 (신고서상 이미 알려진 성별을 반영해 보정) ---
+            if gender_direction_s is not None:
+                s_child_list = apply_known_gender(
+                    s_child_list, gender_direction_s, args.gender, strength=args.gender_strength
+                )
+
             s_child_grouped = group_s_code_by_blocks(G, s_child_list)
             img_c_gen = G.synthesis(ws=None, styles=s_child_grouped, noise_mode='const')
-            
+
             # 결과 저장 (파일명에 부모 정보 포함)
             family_id = row.get('family_id', idx)
-            
+
             # 부모 파일명에서 확장자 제거하고 안전하게 만들기
             def sanitize_filename(name):
                 """파일명에서 특수문자 제거 및 길이 제한"""
@@ -349,15 +385,15 @@ def evaluate(args):
                 if len(name) > max_len:
                     name = name[:max_len]
                 return name
-            
+
             father_basename = sanitize_filename(os.path.splitext(os.path.basename(f_path))[0])
             mother_basename = sanitize_filename(os.path.splitext(os.path.basename(m_path))[0])
-            
+
             # 파일명 형식: {family_id}_{idx}_f{father}_m{mother}.png
             save_name = f"{family_id}_{idx}_f{father_basename}_m{mother_basename}.png"
             save_path = os.path.join(args.out_dir, save_name)
             tensor2im(img_c_gen[0]).save(save_path)
-            
+
             # 메타데이터 저장
             metadata_list.append({
                 "generated_image": save_name,
@@ -368,7 +404,7 @@ def evaluate(args):
                 "father_similarity": None,  # 나중에 채워짐
                 "mother_similarity": None,  # 나중에 채워짐
             })
-            
+
             # --- Metrics ---
             # Kinship (Cosine Sim)
             # FaceNet 입력은 (0, 1) 범위, 160x160 크기
@@ -642,6 +678,15 @@ if __name__ == "__main__":
       --csv_path ./data/validation_aligned_map_v2.csv \\
       --out_dir ./output/eval_results \\
       --age_factor 0.6
+
+  # 장기 실종 아동 나이 조정 (실종 당시 5세, 현재 추정 12세) + 성별 보정(여아)
+  # 사전에 calibrate_age_direction.py를 한 번 실행해 age_calibration.json이 있어야 함
+  python evaluate_v2.py \\
+      --checkpoint ./checkpoints_v3_final/split_fusion_best6.pt \\
+      --csv_path ./data/validation_aligned_map_v2.csv \\
+      --out_dir ./output/eval_results \\
+      --age_diff_years 7.0 \\
+      --gender female
         """
     )
     parser.add_argument("--checkpoint", type=str, required=True,
@@ -656,6 +701,23 @@ if __name__ == "__main__":
                         help="테스트할 샘플 수 제한 (0=전체 사용, 기본: 0=전체 352개)")
     parser.add_argument("--age_factor", type=float, default=0.0,
                         help="나이 조절 강도 (0.0=아기 그대로, 1.0=부모 얼굴형 그대로, 기본: 0.0)")
-    
+
+    # --- 나이 조정 / 성별 조건화 (추론 후처리, 기본값은 기존 동작 유지) ---
+    parser.add_argument("--age_diff_years", type=float, default=0.0,
+                        help="'실종 당시 나이'와 '현재 추정 나이'의 차이(년). "
+                             "0.0(기본)이면 나이 조정을 적용하지 않음. "
+                             "예: 실종 당시 5세, 현재 추정 12세 -> 7.0")
+    parser.add_argument("--age_direction_path", type=str, default=DirectionPaths.AGE_W,
+                        help="W+ 나이 방향벡터 경로 (기본: e4e 공식 배포 age.pt)")
+    parser.add_argument("--age_calibration", type=str, default=DirectionPaths.AGE_CALIBRATION,
+                        help="calibrate_age_direction.py로 생성한 캘리브레이션 JSON 경로")
+    parser.add_argument("--gender", type=str, default="none", choices=["none", "male", "female"],
+                        help="이미 알려진 성별(신고서상 성별 등)을 반영해 보정. "
+                             "'none'(기본)이면 성별 조건화를 적용하지 않음")
+    parser.add_argument("--gender_direction_path", type=str, default=DirectionPaths.GENDER_W,
+                        help="W+ 성별 방향벡터 경로 (기본: InterFaceGAN gender.npy)")
+    parser.add_argument("--gender_strength", type=float, default=1.5,
+                        help="성별 보정 강도 (기본: 1.5, novel/05_gender_control.md 권장값)")
+
     args = parser.parse_args()
     evaluate(args)

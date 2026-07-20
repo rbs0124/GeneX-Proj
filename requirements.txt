@@ -36,3 +36,8 @@ tzdata==2025.2
 zipp==3.20.2
 facenet-pytorch==2.6.0
 pytorch-fid==0.3.0
+
+# 아래는 calibrate_age_direction.py (나이 캘리브레이션) 실행 시에만 필요합니다.
+# 일반 학습/평가 파이프라인에는 필요하지 않습니다.
+# insightface
+# onnxruntime  # GPU 환경이면 onnxruntime-gpu
