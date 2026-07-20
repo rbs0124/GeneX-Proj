@@ -33,6 +33,7 @@ from age_gender_utils import (
     get_s_space_direction,
     apply_age_direction,
     apply_known_gender,
+    layers_up_to_resolution,
     DirectionPaths,
 )
 
@@ -97,11 +98,14 @@ def main(args):
         gender_direction_s = get_s_space_direction(
             G, args.gender_direction_path, device, cache_path=DirectionPaths.GENDER_S_CACHE
         )
+        gender_layer_end = layers_up_to_resolution(G, args.gender_max_resolution)
+        print(f"  적용 레이어 범위: (0, {gender_layer_end}) (해상도 <= {args.gender_max_resolution}px)")
 
         gender_images, gender_labels = [], []
         for gender in ["none", "male", "female"]:
             s_edited = apply_known_gender(
-                s_child_base, gender_direction_s, gender, strength=args.gender_strength
+                s_child_base, gender_direction_s, gender,
+                strength=args.gender_strength, layer_range=(0, gender_layer_end)
             )
             img = G.synthesis(ws=None, styles=s_edited, noise_mode="const")
             gender_images.append(tensor2im(img[0]))
@@ -126,6 +130,8 @@ if __name__ == "__main__":
     parser.add_argument("--age_direction_path", type=str, default=DirectionPaths.AGE_W)
     parser.add_argument("--gender_direction_path", type=str, default=DirectionPaths.GENDER_W)
     parser.add_argument("--gender_strength", type=float, default=1.5)
+    parser.add_argument("--gender_max_resolution", type=int, default=64,
+                         help="성별 보정을 적용할 최대 해상도 (기본: 64px)")
     parser.add_argument("--max_age_scalar", type=int, default=4,
                         help="0부터 이 값까지 정수 스칼라로 나이를 늘려가며 생성 (기본 4 -> 0,1,2,3,4)")
     args = parser.parse_args()

@@ -206,12 +206,36 @@ def apply_age_direction(
     return [s + scalar * d.to(s.dtype) for s, d in zip(s_child_list, age_direction_s)]
 
 
+def layers_up_to_resolution(G, max_resolution: int) -> int:
+    """
+    S-Space per-layer 리스트에서 max_resolution 이하 해상도 블록까지의
+    경계 인덱스(exclusive)를 계산한다.
+
+    주의: novel/05_gender_control.md의 layer_range=(0,6)은 W+ 공간(18개 레이어,
+    W 인덱스 기준)을 가정한 값이다. 우리 파이프라인은 W+가 아니라 S-Space
+    per-layer 리스트(extract_s_code_from_ws 참고)를 쓰는데, 이 리스트는 W+보다
+    길다 — 각 해상도 블록마다 conv0/conv1/torgb가 "따로" 항목을 차지하기
+    때문이다 (W+에서는 ToRGB와 다음 블록 Conv0가 W를 공유해서 인덱스 하나로
+    묶이지만, S-Space에서는 각각 별도의 affine 출력이라 별도 항목이 된다).
+    FFHQ StyleGAN2(1024 해상도, 9개 블록) 기준 실제로는 26개 항목이며,
+    (0,6) 그대로 쓰면 4x4/8x8 해상도(전체 구도)만 건드리고, 성별을 결정짓는
+    중간 해상도(16~64) 특징에는 거의 영향을 주지 못한다. 이 함수는 그 경계를
+    실제 G 구조로부터 정확히 계산한다.
+    """
+    idx = 0
+    for res in G.synthesis.block_resolutions:
+        idx += 2 if res == 4 else 3  # res4: conv1+torgb, 그 외: conv0+conv1+torgb
+        if res >= max_resolution:
+            break
+    return idx
+
+
 def apply_known_gender(
     s_child_list: Sequence[torch.Tensor],
     gender_direction_s: Sequence[torch.Tensor],
     target_gender: str,
     strength: float = 1.5,
-    layer_range: tuple = (0, 6),
+    layer_range: tuple = (0, 14),
 ) -> List[torch.Tensor]:
     """
     이미 알려진 사실(신고서상 성별 등)을 반영해 s_child를 보정한다.
@@ -220,9 +244,11 @@ def apply_known_gender(
     사실일 때 생성 결과가 그 사실과 일치하도록 보정하는 용도다.
 
     target_gender: 'male' | 'female' | 'none' (none이면 변경 없이 반환)
-    layer_range: 성별은 주로 저해상도 레이어에서 결정된다는 InterFaceGAN 계열
-        연구 결과를 반영해 기본적으로 앞쪽 레이어(0~5)에만 적용한다.
-        (novel/05_gender_control.md 참고)
+    layer_range: 성별을 결정짓는 중간 해상도(대략 4~64px) 특징까지 포함하도록
+        기본값을 (0, 14)로 잡았다 (FFHQ StyleGAN2 기준 해상도 64까지).
+        정확한 경계가 필요하면 layers_up_to_resolution(G, max_resolution)으로
+        직접 계산해서 넘길 것. 너무 높은 해상도(256 이상)까지 포함하면 피부
+        질감/색감 등 미세 디테일까지 바뀔 수 있어 기본값에서는 제외했다.
     """
     if target_gender not in ("male", "female", "none"):
         raise ValueError(f"target_gender는 'male'/'female'/'none' 중 하나여야 합니다: {target_gender}")

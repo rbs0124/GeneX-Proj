@@ -56,6 +56,7 @@ from age_gender_utils import (
     get_s_space_direction,
     apply_age_direction,
     apply_known_gender,
+    layers_up_to_resolution,
     AgeCalibration,
     DirectionPaths,
 )
@@ -186,11 +187,16 @@ def evaluate(args):
         age_calibration = AgeCalibration.load(args.age_calibration)
         print(f"    캘리브레이션: {age_calibration.num_samples}개 샘플로 피팅됨 "
               f"(slope={age_calibration.slope:.4f}, intercept={age_calibration.intercept:.4f})")
+    gender_layer_range = None
     if args.gender != "none":
         print(f"  - [성별 조건화] 방향벡터 로드 중... (gender={args.gender})")
         gender_direction_s = get_s_space_direction(
             G, args.gender_direction_path, device, cache_path=DirectionPaths.GENDER_S_CACHE
         )
+        gender_layer_end = layers_up_to_resolution(G, args.gender_max_resolution)
+        gender_layer_range = (0, gender_layer_end)
+        print(f"    적용 레이어 범위: (0, {gender_layer_end}) "
+              f"(해상도 <= {args.gender_max_resolution}px, strength={args.gender_strength})")
 
     # 2. CSV 데이터 로드
     print("[3/3] 테스트 데이터셋 로딩 중...")
@@ -365,7 +371,8 @@ def evaluate(args):
             # --- 성별 조건화 (신고서상 이미 알려진 성별을 반영해 보정) ---
             if gender_direction_s is not None:
                 s_child_list = apply_known_gender(
-                    s_child_list, gender_direction_s, args.gender, strength=args.gender_strength
+                    s_child_list, gender_direction_s, args.gender,
+                    strength=args.gender_strength, layer_range=gender_layer_range
                 )
 
             s_child_grouped = group_s_code_by_blocks(G, s_child_list)
@@ -718,6 +725,9 @@ if __name__ == "__main__":
                         help="W+ 성별 방향벡터 경로 (기본: InterFaceGAN gender.npy)")
     parser.add_argument("--gender_strength", type=float, default=1.5,
                         help="성별 보정 강도 (기본: 1.5, novel/05_gender_control.md 권장값)")
+    parser.add_argument("--gender_max_resolution", type=int, default=64,
+                        help="성별 보정을 적용할 최대 해상도 (기본: 64px, 즉 4~64px 해상도 블록에 적용). "
+                             "너무 높이면(256+) 피부 질감/색감까지 바뀔 수 있음")
 
     args = parser.parse_args()
     evaluate(args)
