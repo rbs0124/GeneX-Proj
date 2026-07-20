@@ -76,6 +76,9 @@ checkpoints/
 checkpoints_v3_final/
 !checkpoints_v3_final/split_fusion_best.pt
 
+# e4e 공식 배포 InterFaceGAN 방향벡터 (나이/성별 조정용, 용량 작음)
+!e4e/editings/interfacegan_directions/*.pt
+
 # 테스트 이미지
 aligned_faces/
 raw_photos/
